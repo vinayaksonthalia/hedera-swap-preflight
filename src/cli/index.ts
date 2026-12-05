@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   createHederaTestnetClient,
   fetchMirrorAccountStatus,
@@ -12,6 +14,37 @@ import {
 import { buildSmokeSwapPreview, type SmokeSwapPreview } from '../preflight/preview.js';
 import { calculateMinOut, convertHbarAmount } from '../preflight/units.js';
 
+const ALLOWED_PUBLIC_ENV_KEYS = new Set([
+  'HEDERA_TESTNET_ACCOUNT_EVM',
+  'HEDERA_SIGNER_ADDRESS',
+  'HEDERA_RECIPIENT_ADDRESS',
+]);
+
+/**
+ * Safely read ONLY public address variables from a local .env file.
+ * Private keys (e.g. HEDERA_TESTNET_PRIVATE_KEY) are never read or stored in read-only mode.
+ */
+function readPublicEnvFromDotEnv(dotEnvPath = path.resolve(process.cwd(), '.env')): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!fs.existsSync(dotEnvPath)) {
+    return result;
+  }
+  const content = fs.readFileSync(dotEnvPath, 'utf8');
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eqIndex = line.indexOf('=');
+    if (eqIndex <= 0) continue;
+    const key = line.slice(0, eqIndex).trim();
+    if (!ALLOWED_PUBLIC_ENV_KEYS.has(key)) continue;
+    const value = line.slice(eqIndex + 1).trim().replace(/^['"]|['"]$/g, '');
+    if (value) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
 interface CliArgs {
   json: boolean;
   signer?: string;
@@ -20,10 +53,21 @@ interface CliArgs {
 }
 
 function parseArgs(argv: string[]): CliArgs {
+  const publicDotEnv = readPublicEnvFromDotEnv();
+  const defaultSigner =
+    process.env.HEDERA_SIGNER_ADDRESS ??
+    process.env.HEDERA_TESTNET_ACCOUNT_EVM ??
+    publicDotEnv.HEDERA_SIGNER_ADDRESS ??
+    publicDotEnv.HEDERA_TESTNET_ACCOUNT_EVM;
+  const defaultRecipient =
+    process.env.HEDERA_RECIPIENT_ADDRESS ??
+    publicDotEnv.HEDERA_RECIPIENT_ADDRESS ??
+    defaultSigner;
+
   const args: CliArgs = {
     json: false,
-    signer: process.env.HEDERA_SIGNER_ADDRESS,
-    recipient: process.env.HEDERA_RECIPIENT_ADDRESS,
+    signer: defaultSigner,
+    recipient: defaultRecipient,
     slippageBps: DEFAULT_SLIPPAGE_BPS,
   };
 

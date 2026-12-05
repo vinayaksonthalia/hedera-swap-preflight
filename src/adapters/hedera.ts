@@ -188,17 +188,21 @@ export async function fetchMirrorAccountStatus(
       `${mirrorUrl}/accounts/${encodeURIComponent(queryInput)}`
     );
     if (!acctRes.ok) {
+      const isEvm = /^0x[0-9a-fA-F]{40}$/.test(queryInput);
       return {
         configured: true,
         queryInput,
         accountId: null,
-        evmAddress: null,
-        hbarBalanceTinybars: null,
-        hbarBalanceFormatted: null,
-        sauceAssociated: null,
-        sauceBalanceUnits: null,
-        sauceBalanceFormatted: null,
-        error: `Mirror Node account lookup failed (${acctRes.status} ${acctRes.statusText})`,
+        evmAddress: isEvm ? (queryInput as Address) : null,
+        hbarBalanceTinybars: acctRes.status === 404 ? '0' : null,
+        hbarBalanceFormatted: acctRes.status === 404 ? '0.00000000' : null,
+        sauceAssociated: acctRes.status === 404 ? false : null,
+        sauceBalanceUnits: acctRes.status === 404 ? '0' : null,
+        sauceBalanceFormatted: acctRes.status === 404 ? '0.000000' : null,
+        error:
+          acctRes.status === 404
+            ? 'Account not yet created/funded on Hedera Testnet Mirror Node (404).'
+            : `Mirror Node account lookup failed (${acctRes.status} ${acctRes.statusText})`,
       };
     }
 

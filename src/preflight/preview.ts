@@ -97,9 +97,13 @@ export function buildSmokeSwapPreview(params: {
 
   const missingSetup: string[] = [];
 
-  if (!params.signer.configured || !params.signer.accountId) {
+  if (!params.signer.configured) {
     missingSetup.push(
-      'Public signer account is not configured (set HEDERA_SIGNER_ADDRESS or pass --signer <accountId|evmAddress>; never commit private keys).'
+      'Public signer account is not configured (set HEDERA_TESTNET_ACCOUNT_EVM or HEDERA_SIGNER_ADDRESS, or pass --signer <accountId|evmAddress>; never commit private keys).'
+    );
+  } else if (!params.signer.accountId) {
+    missingSetup.push(
+      `Signer ${params.signer.queryInput ?? 'unknown'} is not yet created/funded on Hedera Testnet (${params.signer.error ?? 'accountId not found'}). Fund via Hedera Testnet faucet.`
     );
   } else if (params.signer.hbarBalanceTinybars !== null) {
     const requiredTinybars = conversion.tinybarsQuoteUnits + feeCeilingTinybars;
@@ -110,9 +114,13 @@ export function buildSmokeSwapPreview(params: {
     }
   }
 
-  if (!params.recipient.configured || !params.recipient.accountId) {
+  if (!params.recipient.configured) {
     missingSetup.push(
-      'Public recipient account is not configured (set HEDERA_RECIPIENT_ADDRESS or pass --recipient <accountId|evmAddress>).'
+      'Public recipient account is not configured (set HEDERA_TESTNET_ACCOUNT_EVM or HEDERA_RECIPIENT_ADDRESS, or pass --recipient <accountId|evmAddress>).'
+    );
+  } else if (!params.recipient.accountId) {
+    missingSetup.push(
+      `Recipient ${params.recipient.queryInput ?? 'unknown'} is not yet created/funded on Hedera Testnet (${params.recipient.error ?? 'accountId not found'}).`
     );
   } else if (params.recipient.sauceAssociated === false) {
     missingSetup.push(
