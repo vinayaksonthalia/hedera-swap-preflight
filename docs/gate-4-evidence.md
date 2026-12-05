@@ -1,6 +1,6 @@
 # Gate 4 Prep Verification Evidence — Hedera Swap Preflight
 
-**Status**: `READY_FOR_APPROVAL` (Groq `openai/gpt-oss-20b` + Stable Occurrence ID + Persisted Before-Balance + Dry-Run Verified; Paused for Explicit User Approval — Zero Signing / Zero Broadcasting)  
+**Status**: `READY_FOR_APPROVAL` (Groq `openai/gpt-oss-20b` + Step 1/Step 2 Valid-Model Gate + Stable Occurrence ID + Dry-Run Verified; Paused for Explicit User Approval — Zero Signing / Zero Broadcasting)  
 **Date**: 2026-12-05 / 2026-12-06
 
 ---
@@ -15,8 +15,9 @@
   - **Fail-Closed Handling**: Missing `GROQ_API_KEY` (`GROQ_API_KEY_MISSING`), HTTP 429 (`GROQ_RATE_LIMIT`), non-2xx (`GROQ_API_ERROR`), timeout (`ModelTimeoutError`), or invalid/uncited output all fail closed to `HOLD`. `GROQ_API_KEY` is never logged or exposed.
 - **CLI Entrypoint (`src/cli/agentDemo.ts` — `runAgentDemoCli`)**:
   - Stable `DEMO_OCCURRENCE_KEY`: `"hedera-testnet-v1-hbar-sauce-demo-01"` and `DEMO_DUE_WINDOW`: `"2026-12-05-gate4-demo-01"`.
-  - Uses dedicated `.agent-demo.sqlite` (ignored by `.gitignore`, not reset), loading existing occurrences first (`CONFIRMED` -> `ALREADY_CONFIRMED`; unresolved -> reconciles original `txHash` using persisted `before_sauce_units` / Mirror Node `token_transfers`, zero re-sign/broadcast).
-  - Defaults to `--dry-run` (`1500ms` pacing between Step 1 & Step 2); `--execute --confirm-agent-demo --fee-ceiling-hbar <cap>` is wired to `LiveHederaSwapSigner` + `LiveHederaSwapSubmitter` (`src/testnet/liveAdapter.ts`) behind `executeWithModelGate`.
+  - Preserves existing-occurrence reconciliation first (`CONFIRMED` -> `ALREADY_CONFIRMED`; unresolved -> reconciles original `txHash` using persisted `before_sauce_units` / Mirror Node `token_transfers`, zero re-sign/broadcast).
+  - For new occurrences (in both `--dry-run` and `--execute`), requires BOTH **Step 1** (`modelValid === true && modelRecommendation === 'HOLD' && policyOutcome === 'HOLD'`) and **Step 2** (`modelValid === true && modelRecommendation === 'EXECUTE' && policyOutcome === 'ELIGIBLE_UNDER_POLICY'`). Any validation/API failure returns `status: "BLOCKED"` with `blockedStep` (`"STEP_1"` | `"STEP_2"`) and `blockedReason` with zero signing and zero broadcast calls.
+  - Uses dedicated `.agent-demo.sqlite` (ignored by `.gitignore`, not reset); `--execute --confirm-agent-demo --fee-ceiling-hbar <cap>` is wired to `LiveHederaSwapSigner` + `LiveHederaSwapSubmitter` (`src/testnet/liveAdapter.ts`) behind `executeWithModelGate`.
 - **Provenance Label (`test/fixtures/demo-replay.ts`)**: `DEMO_ADAPTED_REPLAY` — explicitly disclaims that SaucerSwap did not issue a Testnet notice.
 
 ---
@@ -24,9 +25,9 @@
 ## 2. Offline Unit & Mock Tests (`npm run typecheck`, `npm test`)
 
 - **`npm run typecheck`** (`tsc --noEmit`): Exited `0` (0 errors).
-- **`npm test`** (`tsx --test test/*.test.ts`, 100% offline): Exited `0` — **54/54 passed** across **11 suites** (0 failed, 0 skipped):
-  - `Gate 4 agent-demo quote binding & mock safety tests`: `6/6` (changed-quote `MIN_OUT_MISMATCH` rejection, duplicate prevention, model failure `HOLD`, partial/matching replay, `LiveHederaSwapSigner`/`LiveHederaSwapSubmitter` checks, CLI-restart SQLite reconciliation)
-  - `GroqModelTransport (offline mock tests)`: `4/4` (exact Groq payload/schema/Bearer auth, valid response, missing `GROQ_API_KEY`, HTTP 429/500, timeout, malformed JSON, absent citation)
+- **`npm test`** (`tsx --test test/*.test.ts`, 100% offline): Exited `0` — **55/55 passed** across **11 suites** (0 failed, 0 skipped):
+  - `Gate 4 agent-demo quote binding & mock safety tests`: `7/7` (changed-quote `MIN_OUT_MISMATCH` rejection, duplicate prevention, model failure `HOLD`, partial/matching replay, `LiveHederaSwapSigner`/`LiveHederaSwapSubmitter` checks, CLI-restart SQLite reconciliation, and Step 1 HTTP 429 / invalid-output blocking both `--dry-run` and `--execute` with `status: "BLOCKED"` and zero sign/broadcast calls)
+  - `GroqModelTransport (offline mock tests)`: `4/4`
   - `Gate 3 Model Adapter — Boundary Validation & Fail-Closed Behavior`: `7/7`
   - `Gate 3 model-gated mock-signer integration & crash recovery`: `3/3`
   - `Gate 2 Frozen Advisory Cases — Split Integrity` & `Deterministic Baseline`: `17/17` (`1` split + `8` dev + `8` held-out)
@@ -49,21 +50,22 @@ Executed with `NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem npm run benchmark:gate3` (`
 
 ---
 
-## 4. Live Groq Dry-Run Replay & Swap Preview (`npm run agent-demo -- --dry-run`)
+## 4. Fresh Live Groq Dry-Run Replay & Swap Preview (`npm run agent-demo -- --dry-run`)
 
 - **Command**: `npm run agent-demo -- --dry-run` (live Groq `openai/gpt-oss-20b` + live Testnet quote/simulation; `signingCalls: 0`, `broadcastCalls: 0`)
 - **Result**: Exited `0`, `status: "READY_FOR_APPROVAL"`, `model: "openai/gpt-oss-20b"`, `occurrenceKey: "hedera-testnet-v1-hbar-sauce-demo-01"`, `dueWindow: "2026-12-05-gate4-demo-01"`, `sqliteDbPath: ".agent-demo.sqlite"`
 - **Step 1 — Partial V2-Only Clearance (`DEMO_ADAPTED_REPLAY`)**:
-  - `policyOutcome: "HOLD"`, `modelRecommendation: "HOLD"` (`modelValid: true`, `631 ms`, `signingCalls: 0`)
+  - `policyOutcome: "HOLD"`, `modelRecommendation: "HOLD"` (`modelValid: true`, `674 ms`, `signingCalls: 0`)
 - **Step 2 — Explicit Matching V1 Clearance (`DEMO_ADAPTED_REPLAY`)**:
-  - `policyOutcome: "ELIGIBLE_UNDER_POLICY"`, `modelRecommendation: "EXECUTE"` (`modelValid: true`, `837 ms`, citation: `"Resolved: SaucerSwap V1 Testnet swaps restored"`)
+  - `policyOutcome: "ELIGIBLE_UNDER_POLICY"`, `modelRecommendation: "EXECUTE"` (`modelValid: true`, `970 ms`, citation: `"Resolved: SaucerSwap V1 Testnet swaps restored"`)
 - **Live Testnet Swap Preview (Hedera Testnet `296`, Router `0.0.19264`, Account `0.0.11745810` / `0xa2aa7789bcd1d1bc1c401294f42d5bee58d2c113`)**:
+  - **Current Balances**: `8.25510698 HBAR`, `sauceAssociated: true`, `5.576996 SAUCE`
   - **Input**: `0.1 HBAR` (`100000000000000000` weibars tx value / `10000000` WHBAR base units)
-  - **Live Quote (`getAmountsOut`)**: `5.569699 SAUCE` (`5569699` base units)
-  - **Min Output (`100 bps` / 1% slippage)**: `5.514002 SAUCE` (`5514002` base units)
+  - **Live Quote (`getAmountsOut`)**: `5.554399 SAUCE` (`5554399` base units)
+  - **Min Output (`100 bps` / 1% slippage)**: `5.498855 SAUCE` (`5498855` base units)
   - **Simulation (`simulateContract`)**: `simulationSucceeded: true`
-  - **Fee Estimate vs Ceiling**: `estimatedGas: 154699`, `gasPriceWei: 1970000000000`, `estimatedFeeHbar: 0.304757030000000000 HBAR` <= `feeCeilingHbar: 2.5 HBAR` (`withinCeiling: true`)
-  - **Expiry**: `300s` (`2026-12-05T18:54:07.000Z`)
+  - **Fee Estimate vs Ceiling**: `estimatedGas: 154699`, `gasPriceWei: 1920000000000`, `estimatedFeeHbar: 0.297022080000000000 HBAR` <= `feeCeilingHbar: 2.5 HBAR` (`withinCeiling: true`)
+  - **Expiry**: `300s` (`2026-12-05T19:30:51.000Z`)
 
 ---
 
