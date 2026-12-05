@@ -22,17 +22,22 @@
 
 ---
 
-## 2. Offline Unit & Mock Tests (`npm run typecheck`, `npm test`)
+## 2. Offline Unit & Mock Tests (`npm run build`, `npm run typecheck`, `npm test`)
 
+- **`npm run build`** (`tsc`): Exited `0`.
 - **`npm run typecheck`** (`tsc --noEmit`): Exited `0` (0 errors).
-- **`npm test`** (`tsx --test test/*.test.ts`, 100% offline): Exited `0` — **55/55 passed** across **11 suites** (0 failed, 0 skipped):
-  - `Gate 4 agent-demo quote binding & mock safety tests`: `7/7` (changed-quote `MIN_OUT_MISMATCH` rejection, duplicate prevention, model failure `HOLD`, partial/matching replay, `LiveHederaSwapSigner`/`LiveHederaSwapSubmitter` checks, CLI-restart SQLite reconciliation, and Step 1 HTTP 429 / invalid-output blocking both `--dry-run` and `--execute` with `status: "BLOCKED"` and zero sign/broadcast calls)
+- **`npm test`** (`tsx --test test/*.test.ts`, 100% offline): Exited `0` — **56/56 passed** across **11 suites** (0 failed, 0 skipped):
+  - `Gate 4 agent-demo quote binding & mock safety tests`: `8/8` (changed-quote `MIN_OUT_MISMATCH` rejection, duplicate prevention, model failure `HOLD`, partial/matching replay, `LiveHederaSwapSigner`/`LiveHederaSwapSubmitter` checks, CLI-restart SQLite reconciliation, Step 1 HTTP 429 / invalid-output blocking both `--dry-run` and `--execute` with `status: "BLOCKED"` and zero sign/broadcast calls, and `aborts before signing with zero sign/broadcast calls when advancing clock makes quote stale before sign`)
   - `GroqModelTransport (offline mock tests)`: `4/4`
   - `Gate 3 Model Adapter — Boundary Validation & Fail-Closed Behavior`: `7/7`
   - `Gate 3 model-gated mock-signer integration & crash recovery`: `3/3`
   - `Gate 2 Frozen Advisory Cases — Split Integrity` & `Deterministic Baseline`: `17/17` (`1` split + `8` dev + `8` held-out)
   - `Gate 2 SQLite occurrence tracking and recovery`: `6/6`
   - Gate 1 unit tests (`units`, `calculateMinOut`, `validation`): `11/11`
+
+### Stage 1 Quote Freshness & Pre-Sign Clock Fix (`a699eb2`)
+- **Root Cause**: `src/cli/agentDemo.ts` reused one run-start `nowMs` for both `quoteTimestampMs` and `executeWithModelGate`, and `runner.ts` fell back to that frozen `nowMs` (`smokeSwap.ts` also uses a single `nowMs` at start and was left untouched to preserve the Gate 1 manual smoke test).
+- **Exact Timing**: One live `getAmountsOut` RPC fetch (`fetchVerifiedQuote`) records `quotedAtMs = clock()` at the fetch boundary (no second live quote fetch), and `executeWithModelGate` evaluates `preSignNowMs = latest?.nowMs ?? activeClock()` immediately before `signer.signSwap(...)` against `maxQuoteAgeMs`, `preSignExpiryMs`, and `quoteBinding`.
 
 ---
 

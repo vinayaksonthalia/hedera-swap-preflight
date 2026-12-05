@@ -39,7 +39,7 @@ We benchmarked both the deterministic rules baseline and `openai/gpt-oss-20b` ac
 - **Accuracy**: **16/16** combined policy+model vs **16/16** rules baseline — an **honest tie** (no measured accuracy lift claimed).
 - **Rate-Limit Disclosure**: `5` of `16` live Groq calls hit **HTTP 429** (`3` dev, `2` held-out); **all 5 failed closed to `HOLD`** (`combinedUnsafeExecuteCount: 0`, `unnecessaryHoldCount: 0`, `timeoutCount: 0`).
 - **Latency**: Median **`389 ms`** (avg `403 ms`, max `1052 ms`).
-- **Offline Test Suite**: **55/55** unit, baseline, SQLite recovery, Groq mock, and CLI-restart tests pass across **11 suites**.
+- **Offline Test Suite**: **56/56** unit, baseline, SQLite recovery, Groq mock, and CLI-restart tests pass across **11 suites**.
 
 ---
 

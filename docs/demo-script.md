@@ -18,7 +18,7 @@
 npm run typecheck && npm test
 ```
 **Narration**:
-> "First, our offline suite: `tsc --noEmit` exits 0, and **55 out of 55 tests pass across 11 suites**—covering integer weibar/tinybar unit math, wrong-network/wrong-route rejections, SQLite `BEGIN IMMEDIATE` crash recovery, quote-change rejections, and Groq mock boundary tests.
+> "First, our offline suite: `tsc --noEmit` exits 0, and **56 out of 56 tests pass across 11 suites**—covering integer weibar/tinybar unit math, wrong-network/wrong-route rejections, SQLite `BEGIN IMMEDIATE` crash recovery, quote-change rejections, advancing-clock staleness aborts, and Groq mock boundary tests.
 >
 > On our 16-case frozen advisory benchmark, combined policy+model scores **16/16**, an **honest tie** with the **16/16** deterministic rules baseline—we don't claim an accuracy lift here. Notably, 5 of 16 live Groq calls hit HTTP 429 rate limits, and all 5 safely **failed closed to `HOLD`** at a 389ms median latency."
 

@@ -251,3 +251,11 @@
 - **Codex**
 - **Groq** (`openai/gpt-oss-20b`)
 - **Local Ollama** (`gemma4:12b-mlx`)
+
+### Stage 1 Fix — Quote Fetch Timestamp & Pre-Sign Clock Check (`a699eb2`)
+- **Root Cause**: `src/cli/agentDemo.ts` previously reused a single run-start `nowMs` for both `quoteTimestampMs` and `executeWithModelGate(..., nowMs)`, and `OccurrenceRunner.executeWithModelGate` fell back to that frozen initial `nowMs` when computing `preSignNowMs` instead of calling a live `clock()` right before `signer.signSwap(...)`. (Note: `src/testnet/smokeSwap.ts` also uses a single `nowMs` at start and was left untouched to preserve the Gate 1 manual smoke test.)
+- **Exact Timing & Fix (`src/adapters/hedera.ts`, `src/testnet/runner.ts`, `src/cli/agentDemo.ts`, `test/agent-demo.test.ts`)**:
+  - One live `getAmountsOut` RPC fetch in `fetchVerifiedQuote` records `quotedAtMs = clock()` at the fetch boundary (no second live quote fetch).
+  - `OccurrenceRunner` / `ModelGatedRunRequest` / `runAgentDemoCli` accept `clock?: () => number`, and `executeWithModelGate` evaluates `preSignNowMs = latest?.nowMs ?? activeClock()` immediately before `signer.signSwap(...)` against `maxQuoteAgeMs`, `preSignExpiryMs`, and `quoteBinding`.
+  - Added regression test `aborts before signing with zero sign/broadcast calls when advancing clock makes quote stale before sign` (`8/8` passing in `test/agent-demo.test.ts`).
+- **Checks**: `npm run build` (`tsc`) exited `0`, `npm run typecheck` exited `0`, and `npm test` (offline) passed **56/56** across **11 suites**.

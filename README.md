@@ -40,7 +40,7 @@ The agent pairs **Groq (`openai/gpt-oss-20b`)** for structured advisory prose in
 | Command | Mode | Description |
 | --- | --- | --- |
 | `npm run typecheck` | Offline | Runs `tsc --noEmit` across the project. |
-| `npm test` | Offline | Runs all **55 unit, baseline, recovery, adapter, and integration tests** across **11 suites** (uses mocks; zero chain writes or API calls). |
+| `npm test` | Offline | Runs all **56 unit, baseline, recovery, adapter, and integration tests** across **11 suites** (uses mocks; zero chain writes or API calls). |
 | `npm run preflight` | Read-only | Queries live Hedera Testnet quote (`getAmountsOut`), `simulateContract`, gas/fee estimate, and Mirror Node account status. |
 | `NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem npm run benchmark:gate3` | Live Groq (no chain writes) | Benchmarks deterministic baseline vs `openai/gpt-oss-20b` on all 16 frozen advisory cases (`8 development`, `8 held-out`). |
 | `npm run agent-demo -- --dry-run` | Live Groq + Read-only Testnet | Runs the 2-step `DEMO_ADAPTED_REPLAY` sequence + live Testnet quote/simulation and prints `READY_FOR_APPROVAL` (zero signing/broadcast). |
