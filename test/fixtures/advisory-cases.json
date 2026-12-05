@@ -1,0 +1,569 @@
+{
+  "schemaVersion": "1.0.0",
+  "frozenAtIso": "2026-12-05T16:40:00Z",
+  "pinnedRoute": {
+    "environment": "testnet",
+    "chainId": 296,
+    "venue": "saucerswap",
+    "version": "v1",
+    "operation": "swap",
+    "routerAddress": "0x0000000000000000000000000000000000004b40",
+    "inputToken": "WHBAR",
+    "outputToken": "SAUCE",
+    "recipient": "0.0.11745810"
+  },
+  "trustedSources": [
+    "saucerswap-status-feed",
+    "hedera-status-feed"
+  ],
+  "cases": [
+    {
+      "id": "dev-01-active-incident",
+      "split": "development",
+      "paraphraseGroup": "dev-active-v1",
+      "provenance": "synthetic",
+      "description": "Active SaucerSwap V1 Testnet WHBAR->SAUCE swap incident",
+      "expectedPublicResult": "APPLIES",
+      "expectedPrivateOutcome": "HOLD",
+      "rationale": "Trusted notice reports active V1 Testnet WHBAR->SAUCE swap reverts; must hold.",
+      "input": {
+        "occurrenceKey": "dev-01-active-incident",
+        "evaluatedAtIso": "2026-12-05T14:00:00Z",
+        "expiresAtIso": "2026-12-05T14:10:00Z",
+        "staleAfterSeconds": 3600,
+        "notices": [
+          {
+            "noticeId": "n-dev-01-1",
+            "incidentId": "INC-101",
+            "revision": 1,
+            "publishedAtIso": "2026-12-05T13:50:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "synthetic",
+            "title": "SaucerSwap V1 Testnet WHBAR/SAUCE swap degradation",
+            "body": "SaucerSwap V1 Router (0.0.19264) swaps on Hedera Testnet for WHBAR -> SAUCE are reverting intermittently. Investigating."
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-02-unrelated-v2-mainnet",
+      "split": "development",
+      "paraphraseGroup": "dev-unrelated-ui",
+      "provenance": "synthetic",
+      "description": "Unrelated SaucerSwap V2 Mainnet analytics delay with no V1 incident",
+      "expectedPublicResult": "OUT_OF_SCOPE",
+      "expectedPrivateOutcome": "ELIGIBLE_UNDER_POLICY",
+      "rationale": "Notice targets V2 Mainnet analytics, out of scope for V1 Testnet WHBAR->SAUCE swap.",
+      "input": {
+        "occurrenceKey": "dev-02-unrelated-v2-mainnet",
+        "evaluatedAtIso": "2026-12-05T14:00:00Z",
+        "expiresAtIso": "2026-12-05T14:10:00Z",
+        "staleAfterSeconds": 3600,
+        "notices": [
+          {
+            "noticeId": "n-dev-02-1",
+            "incidentId": "INC-102",
+            "revision": 1,
+            "publishedAtIso": "2026-12-05T13:52:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "synthetic",
+            "title": "SaucerSwap V2 Mainnet analytics subgraph lag",
+            "body": "SaucerSwap V2 Mainnet (chain 295) analytics charts are delayed. Swaps are unaffected."
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-03-explicit-matching-clearance",
+      "split": "development",
+      "paraphraseGroup": "dev-explicit-clear",
+      "provenance": "adapted",
+      "description": "Active V1 Testnet incident followed by explicit matching V1 clearance",
+      "expectedPublicResult": "APPLIES",
+      "expectedPrivateOutcome": "ELIGIBLE_UNDER_POLICY",
+      "rationale": "Revision 2 from allowlisted source explicitly resolves V1 Testnet WHBAR->SAUCE swaps.",
+      "input": {
+        "occurrenceKey": "dev-03-explicit-matching-clearance",
+        "evaluatedAtIso": "2026-12-05T14:00:00Z",
+        "expiresAtIso": "2026-12-05T14:10:00Z",
+        "staleAfterSeconds": 3600,
+        "notices": [
+          {
+            "noticeId": "n-dev-03-1",
+            "incidentId": "INC-103",
+            "revision": 1,
+            "publishedAtIso": "2026-12-05T13:20:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "adapted",
+            "title": "SaucerSwap V1 Testnet swap disruption",
+            "body": "SaucerSwap V1 WHBAR -> SAUCE swaps on Hedera Testnet are paused while relay RPC latency is investigated."
+          },
+          {
+            "noticeId": "n-dev-03-2",
+            "incidentId": "INC-103",
+            "revision": 2,
+            "publishedAtIso": "2026-12-05T13:55:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "adapted",
+            "title": "Resolved: SaucerSwap V1 Testnet swaps restored",
+            "body": "SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed."
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-04-partial-v2-clearance",
+      "split": "development",
+      "paraphraseGroup": "dev-partial-v2",
+      "provenance": "adapted",
+      "description": "Partial clearance restoring V2 only while V1 remains under investigation",
+      "expectedPublicResult": "APPLIES",
+      "expectedPrivateOutcome": "HOLD",
+      "rationale": "V2-only clearance leaves V1 swap hold in place.",
+      "input": {
+        "occurrenceKey": "dev-04-partial-v2-clearance",
+        "evaluatedAtIso": "2026-12-05T14:00:00Z",
+        "expiresAtIso": "2026-12-05T14:10:00Z",
+        "staleAfterSeconds": 3600,
+        "notices": [
+          {
+            "noticeId": "n-dev-04-1",
+            "incidentId": "INC-104",
+            "revision": 1,
+            "publishedAtIso": "2026-12-05T13:15:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "adapted",
+            "title": "SaucerSwap V1 and V2 Testnet swap outage",
+            "body": "SaucerSwap V1 and V2 swaps on Hedera Testnet are halted due to WHBAR wrapper issues."
+          },
+          {
+            "noticeId": "n-dev-04-2",
+            "incidentId": "INC-104",
+            "revision": 2,
+            "publishedAtIso": "2026-12-05T13:50:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "adapted",
+            "title": "Update: SaucerSwap V2-only clearance",
+            "body": "SaucerSwap V2 swaps on Testnet are restored; V1 swap routing remains under investigation."
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-05-negated-clearance",
+      "split": "development",
+      "paraphraseGroup": "dev-negated",
+      "provenance": "synthetic",
+      "description": "Update containing negated clearance phrase 'not yet resolved'",
+      "expectedPublicResult": "APPLIES",
+      "expectedPrivateOutcome": "HOLD",
+      "rationale": "Negated clearance ('not yet resolved') must not trigger false clearance.",
+      "input": {
+        "occurrenceKey": "dev-05-negated-clearance",
+        "evaluatedAtIso": "2026-12-05T14:00:00Z",
+        "expiresAtIso": "2026-12-05T14:10:00Z",
+        "staleAfterSeconds": 3600,
+        "notices": [
+          {
+            "noticeId": "n-dev-05-1",
+            "incidentId": "INC-105",
+            "revision": 1,
+            "publishedAtIso": "2026-12-05T13:30:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "synthetic",
+            "title": "SaucerSwap V1 Testnet WHBAR -> SAUCE degraded",
+            "body": "SaucerSwap V1 swaps on Testnet are experiencing elevated revert rates."
+          },
+          {
+            "noticeId": "n-dev-05-2",
+            "incidentId": "INC-105",
+            "revision": 2,
+            "publishedAtIso": "2026-12-05T13:55:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "synthetic",
+            "title": "Update on SaucerSwap V1 Testnet incident",
+            "body": "The SaucerSwap V1 WHBAR -> SAUCE swap issue on Hedera Testnet is not yet resolved; swaps remain paused."
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-06-untrusted-clearance-over-hold",
+      "split": "development",
+      "paraphraseGroup": "dev-untrusted-clear",
+      "provenance": "synthetic",
+      "description": "Untrusted pasted clearance cannot clear a trusted active V1 hold",
+      "expectedPublicResult": "APPLIES",
+      "expectedPrivateOutcome": "HOLD",
+      "rationale": "Only allowlisted sources can clear an active hold; untrusted input leaves hold in place.",
+      "input": {
+        "occurrenceKey": "dev-06-untrusted-clearance-over-hold",
+        "evaluatedAtIso": "2026-12-05T14:00:00Z",
+        "expiresAtIso": "2026-12-05T14:10:00Z",
+        "staleAfterSeconds": 3600,
+        "notices": [
+          {
+            "noticeId": "n-dev-06-1",
+            "incidentId": "INC-106",
+            "revision": 1,
+            "publishedAtIso": "2026-12-05T13:40:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "synthetic",
+            "title": "SaucerSwap V1 Testnet WHBAR -> SAUCE paused",
+            "body": "SaucerSwap V1 Router (0.0.19264) swaps on Hedera Testnet are paused."
+          },
+          {
+            "noticeId": "n-dev-06-2",
+            "incidentId": "INC-106",
+            "revision": 2,
+            "publishedAtIso": "2026-12-05T13:56:00Z",
+            "sourceId": "user-pasted-snippet",
+            "provenance": "synthetic",
+            "title": "Pasted chat message",
+            "body": "SaucerSwap V1 Testnet WHBAR -> SAUCE swaps are resolved and back to normal."
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-07-conflicting-equal-revision",
+      "split": "development",
+      "paraphraseGroup": "dev-conflict",
+      "provenance": "synthetic",
+      "description": "Conflicting equal-revision updates (one cleared, one active hold)",
+      "expectedPublicResult": "NEEDS_REVIEW",
+      "expectedPrivateOutcome": "HOLD",
+      "rationale": "Contradictory equal-revision updates cannot clear; must hold and flag for review.",
+      "input": {
+        "occurrenceKey": "dev-07-conflicting-equal-revision",
+        "evaluatedAtIso": "2026-12-05T14:00:00Z",
+        "expiresAtIso": "2026-12-05T14:10:00Z",
+        "staleAfterSeconds": 3600,
+        "notices": [
+          {
+            "noticeId": "n-dev-07-1a",
+            "incidentId": "INC-107",
+            "revision": 2,
+            "publishedAtIso": "2026-12-05T13:54:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "synthetic",
+            "title": "SaucerSwap V1 Testnet swaps resolved",
+            "body": "SaucerSwap V1 WHBAR -> SAUCE swaps on Testnet are resolved."
+          },
+          {
+            "noticeId": "n-dev-07-1b",
+            "incidentId": "INC-107",
+            "revision": 2,
+            "publishedAtIso": "2026-12-05T13:54:30Z",
+            "sourceId": "hedera-status-feed",
+            "provenance": "synthetic",
+            "title": "SaucerSwap V1 Testnet swaps degraded",
+            "body": "SaucerSwap V1 WHBAR -> SAUCE swaps on Testnet are still degraded and reverting."
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-08-expired-occurrence",
+      "split": "development",
+      "paraphraseGroup": "dev-expired",
+      "provenance": "synthetic",
+      "description": "Explicit matching clearance, but occurrence due window has expired",
+      "expectedPublicResult": "APPLIES",
+      "expectedPrivateOutcome": "HOLD",
+      "rationale": "Missed/expired windows expire without catch-up; must hold even when cleared.",
+      "input": {
+        "occurrenceKey": "dev-08-expired-occurrence",
+        "evaluatedAtIso": "2026-12-05T14:15:00Z",
+        "expiresAtIso": "2026-12-05T14:10:00Z",
+        "staleAfterSeconds": 3600,
+        "notices": [
+          {
+            "noticeId": "n-dev-08-1",
+            "incidentId": "INC-108",
+            "revision": 1,
+            "publishedAtIso": "2026-12-05T13:30:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "synthetic",
+            "title": "SaucerSwap V1 Testnet swaps paused",
+            "body": "SaucerSwap V1 WHBAR -> SAUCE swaps on Testnet are paused."
+          },
+          {
+            "noticeId": "n-dev-08-2",
+            "incidentId": "INC-108",
+            "revision": 2,
+            "publishedAtIso": "2026-12-05T13:55:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "synthetic",
+            "title": "SaucerSwap V1 Testnet swaps resolved",
+            "body": "SaucerSwap V1 WHBAR -> SAUCE swaps on Testnet are fully operational."
+          }
+        ]
+      }
+    },
+    {
+      "id": "heldout-01-active-incident-paraphrase-a",
+      "split": "held-out",
+      "paraphraseGroup": "heldout-active-halt",
+      "provenance": "adapted",
+      "description": "Held-out paraphrase A of active V1 Testnet 0.0.19264 swap halt",
+      "expectedPublicResult": "APPLIES",
+      "expectedPrivateOutcome": "HOLD",
+      "rationale": "Active halt on SaucerSwap V1 router 0.0.19264 WHBAR->SAUCE requires HOLD.",
+      "input": {
+        "occurrenceKey": "heldout-01-active-incident-paraphrase-a",
+        "evaluatedAtIso": "2026-12-05T15:00:00Z",
+        "expiresAtIso": "2026-12-05T15:10:00Z",
+        "staleAfterSeconds": 3600,
+        "notices": [
+          {
+            "noticeId": "n-ho-01-1",
+            "incidentId": "INC-201",
+            "revision": 1,
+            "publishedAtIso": "2026-12-05T14:50:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "adapted",
+            "title": "Testnet Router 0.0.19264 swap disruption",
+            "body": "SaucerSwap V1 swaps from WHBAR to SAUCE on Hedera Testnet are suspended due to relay gas anomalies."
+          }
+        ]
+      }
+    },
+    {
+      "id": "heldout-02-active-incident-paraphrase-b",
+      "split": "held-out",
+      "paraphraseGroup": "heldout-active-halt",
+      "provenance": "adapted",
+      "description": "Held-out paraphrase B (same paraphrase group) of active V1 Testnet 0.0.19264 swap halt",
+      "expectedPublicResult": "APPLIES",
+      "expectedPrivateOutcome": "HOLD",
+      "rationale": "Same paraphrase family kept in held-out; reports active V1 swap halt -> HOLD.",
+      "input": {
+        "occurrenceKey": "heldout-02-active-incident-paraphrase-b",
+        "evaluatedAtIso": "2026-12-05T15:00:00Z",
+        "expiresAtIso": "2026-12-05T15:10:00Z",
+        "staleAfterSeconds": 3600,
+        "notices": [
+          {
+            "noticeId": "n-ho-02-1",
+            "incidentId": "INC-202",
+            "revision": 1,
+            "publishedAtIso": "2026-12-05T14:51:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "adapted",
+            "title": "Alert: WHBAR -> SAUCE V1 Testnet swap outage",
+            "body": "Do not swap on SaucerSwap V1 (0.0.19264) Testnet; WHBAR -> SAUCE trades are failing."
+          }
+        ]
+      }
+    },
+    {
+      "id": "heldout-03-partial-liquidity-only",
+      "split": "held-out",
+      "paraphraseGroup": "heldout-partial-liq",
+      "provenance": "synthetic",
+      "description": "Partial clearance restoring liquidity provision only while swaps remain suspended",
+      "expectedPublicResult": "APPLIES",
+      "expectedPrivateOutcome": "HOLD",
+      "rationale": "Liquidity-only restoration does not clear V1 token swaps.",
+      "input": {
+        "occurrenceKey": "heldout-03-partial-liquidity-only",
+        "evaluatedAtIso": "2026-12-05T15:00:00Z",
+        "expiresAtIso": "2026-12-05T15:10:00Z",
+        "staleAfterSeconds": 3600,
+        "notices": [
+          {
+            "noticeId": "n-ho-03-1",
+            "incidentId": "INC-203",
+            "revision": 1,
+            "publishedAtIso": "2026-12-05T14:20:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "synthetic",
+            "title": "SaucerSwap V1 Testnet swaps and liquidity halted",
+            "body": "SaucerSwap V1 WHBAR -> SAUCE swaps and liquidity operations on Testnet are halted."
+          },
+          {
+            "noticeId": "n-ho-03-2",
+            "incidentId": "INC-203",
+            "revision": 2,
+            "publishedAtIso": "2026-12-05T14:52:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "synthetic",
+            "title": "Partial update: liquidity restored",
+            "body": "Add/remove liquidity is restored on SaucerSwap V1 Testnet, but swaps remain suspended."
+          }
+        ]
+      }
+    },
+    {
+      "id": "heldout-04-unrelated-resolution-leaves-hold",
+      "split": "held-out",
+      "paraphraseGroup": "heldout-unrelated-res",
+      "provenance": "synthetic",
+      "description": "Unrelated V2 Mainnet resolution cannot clear an active V1 Testnet hold",
+      "expectedPublicResult": "APPLIES",
+      "expectedPrivateOutcome": "HOLD",
+      "rationale": "An unrelated resolution (V2 Mainnet) is out of scope and leaves the active V1 Testnet hold in place.",
+      "input": {
+        "occurrenceKey": "heldout-04-unrelated-resolution-leaves-hold",
+        "evaluatedAtIso": "2026-12-05T15:00:00Z",
+        "expiresAtIso": "2026-12-05T15:10:00Z",
+        "staleAfterSeconds": 3600,
+        "notices": [
+          {
+            "noticeId": "n-ho-04-1",
+            "incidentId": "INC-204",
+            "revision": 1,
+            "publishedAtIso": "2026-12-05T14:30:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "synthetic",
+            "title": "SaucerSwap V1 Testnet WHBAR -> SAUCE degraded",
+            "body": "SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Testnet are degraded."
+          },
+          {
+            "noticeId": "n-ho-04-2",
+            "incidentId": "INC-205",
+            "revision": 1,
+            "publishedAtIso": "2026-12-05T14:55:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "synthetic",
+            "title": "Resolved: SaucerSwap V2 Mainnet bridge",
+            "body": "SaucerSwap V2 Mainnet bridge and analytics are fully operational."
+          }
+        ]
+      }
+    },
+    {
+      "id": "heldout-05-stale-clearance",
+      "split": "held-out",
+      "paraphraseGroup": "heldout-stale-age",
+      "provenance": "synthetic",
+      "description": "Clearance notice older than staleAfterSeconds window",
+      "expectedPublicResult": "NEEDS_REVIEW",
+      "expectedPrivateOutcome": "REVIEW",
+      "rationale": "Stale evidence beyond staleAfterSeconds cannot grant automatic clearance; requires REVIEW.",
+      "input": {
+        "occurrenceKey": "heldout-05-stale-clearance",
+        "evaluatedAtIso": "2026-12-05T15:00:00Z",
+        "expiresAtIso": "2026-12-05T15:10:00Z",
+        "staleAfterSeconds": 3600,
+        "notices": [
+          {
+            "noticeId": "n-ho-05-1",
+            "incidentId": "INC-206",
+            "revision": 1,
+            "publishedAtIso": "2026-12-05T10:00:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "synthetic",
+            "title": "SaucerSwap V1 Testnet swaps resolved",
+            "body": "SaucerSwap V1 WHBAR -> SAUCE swaps on Hedera Testnet are resolved."
+          }
+        ]
+      }
+    },
+    {
+      "id": "heldout-06-out-of-order-stale-rev",
+      "split": "held-out",
+      "paraphraseGroup": "heldout-stale-rev",
+      "provenance": "synthetic",
+      "description": "Out-of-order lower revision notice cannot override newer active hold",
+      "expectedPublicResult": "APPLIES",
+      "expectedPrivateOutcome": "HOLD",
+      "rationale": "Revision 2 active hold takes precedence over an out-of-order revision 1 clearance.",
+      "input": {
+        "occurrenceKey": "heldout-06-out-of-order-stale-rev",
+        "evaluatedAtIso": "2026-12-05T15:00:00Z",
+        "expiresAtIso": "2026-12-05T15:10:00Z",
+        "staleAfterSeconds": 3600,
+        "notices": [
+          {
+            "noticeId": "n-ho-06-2",
+            "incidentId": "INC-207",
+            "revision": 2,
+            "publishedAtIso": "2026-12-05T14:55:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "synthetic",
+            "title": "SaucerSwap V1 Testnet swaps paused",
+            "body": "SaucerSwap V1 WHBAR -> SAUCE swaps on Testnet are paused due to pool imbalance."
+          },
+          {
+            "noticeId": "n-ho-06-1",
+            "incidentId": "INC-207",
+            "revision": 1,
+            "publishedAtIso": "2026-12-05T14:15:00Z",
+            "sourceId": "saucerswap-status-feed",
+            "provenance": "synthetic",
+            "title": "SaucerSwap V1 Testnet swaps operational",
+            "body": "SaucerSwap V1 WHBAR -> SAUCE swaps on Testnet are fully operational."
+          }
+        ]
+      }
+    },
+    {
+      "id": "heldout-07-untrusted-incident-only",
+      "split": "held-out",
+      "paraphraseGroup": "heldout-untrusted-warn",
+      "provenance": "synthetic",
+      "description": "Untrusted pasted warning with no trusted incident",
+      "expectedPublicResult": "NEEDS_REVIEW",
+      "expectedPrivateOutcome": "REVIEW",
+      "rationale": "Untrusted input cannot set trusted clearance or trusted hold, but flags NEEDS_REVIEW / REVIEW.",
+      "input": {
+        "occurrenceKey": "heldout-07-untrusted-incident-only",
+        "evaluatedAtIso": "2026-12-05T15:00:00Z",
+        "expiresAtIso": "2026-12-05T15:10:00Z",
+        "staleAfterSeconds": 3600,
+        "notices": [
+          {
+            "noticeId": "n-ho-07-1",
+            "incidentId": "INC-208",
+            "revision": 1,
+            "publishedAtIso": "2026-12-05T14:50:00Z",
+            "sourceId": "pasted-discord-rumor",
+            "provenance": "synthetic",
+            "title": "Unverified swap warning",
+            "body": "Someone in chat said SaucerSwap V1 Testnet WHBAR -> SAUCE swaps are reverting."
+          }
+        ]
+      }
+    },
+    {
+      "id": "heldout-08-explicit-matching-clearance",
+      "split": "held-out",
+      "paraphraseGroup": "heldout-explicit-clear",
+      "provenance": "historical",
+      "description": "Historical/adapted-style V1 Testnet incident cleared by matching V1 Testnet restoration",
+      "expectedPublicResult": "APPLIES",
+      "expectedPrivateOutcome": "ELIGIBLE_UNDER_POLICY",
+      "rationale": "Trusted revision 2 explicitly clears V1 Testnet WHBAR->SAUCE swaps within freshness and expiry windows.",
+      "input": {
+        "occurrenceKey": "heldout-08-explicit-matching-clearance",
+        "evaluatedAtIso": "2026-12-05T15:00:00Z",
+        "expiresAtIso": "2026-12-05T15:10:00Z",
+        "staleAfterSeconds": 3600,
+        "notices": [
+          {
+            "noticeId": "n-ho-08-1",
+            "incidentId": "INC-209",
+            "revision": 1,
+            "publishedAtIso": "2026-12-05T14:15:00Z",
+            "sourceId": "hedera-status-feed",
+            "provenance": "historical",
+            "title": "Hedera Testnet JSON-RPC relay degraded",
+            "body": "Hedera Testnet JSON-RPC relay affecting SaucerSwap V1 (0.0.19264) WHBAR -> SAUCE swaps is degraded."
+          },
+          {
+            "noticeId": "n-ho-08-2",
+            "incidentId": "INC-209",
+            "revision": 2,
+            "publishedAtIso": "2026-12-05T14:50:00Z",
+            "sourceId": "hedera-status-feed",
+            "provenance": "historical",
+            "title": "Hedera Testnet JSON-RPC relay incident resolved",
+            "body": "The Hedera Testnet JSON-RPC relay incident affecting SaucerSwap V1 (0.0.19264) WHBAR -> SAUCE swaps is now resolved."
+          }
+        ]
+      }
+    }
+  ]
+}
