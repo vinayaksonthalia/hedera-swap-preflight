@@ -315,3 +315,15 @@
   - Funding account `0.0.11745810` (`7.89183037 HBAR`), `adminKey: "none (immutable)"`, `submitKey: "0.0.11745810 ECDSA public key"`.
   - Payloads: `hcs-audit-gate4-demo-01-step1-hold` (`734` UTF-8 bytes), `hcs-audit-gate4-demo-01-step2-execute` (`809` UTF-8 bytes).
   - Fee estimate `0.052–0.21 HBAR` within `feeCeilingHbar: "0.5 HBAR"`, `.hcs-audit.sqlite` `NOT_CREATED` / `NOT_SENT`.
+
+---
+
+## 2026-12-06 — HCS SHA-256 Reconciliation Tightening & Live Publish Attempt
+
+### SHA-256 Tightening (`src/hcs/testnetPublisher.ts`, `test/hcs-publisher.test.ts`)
+- Added Mirror Node decoded-message UTF-8 `sha256` verification against `stored.payloadSha256` before marking `PUBLISHED` (`PAYLOAD_SHA256_MISMATCH` -> `UNCERTAIN` + `RECONCILIATION_REQUIRED`).
+- `npm run build` (`0`), `npm run typecheck` (`0`), `npm test` (**70/70 passed across 15 suites**, including `5/5` in `test/hcs-publisher.test.ts`).
+
+### Live Publish Attempt (`npm run hcs-audit -- --publish --confirm-hcs-publish --fee-ceiling-hbar 0.5`) — Blocked by Sandbox Proxy
+- **Blocker**: Sandbox proxy blocked raw gRPC port `50211` (`status 400`, `DEADLINE_EXCEEDED`). Zero topic created, zero messages submitted, zero HBAR spent.
+- **Store & Mirror Node**: `.hcs-audit.sqlite` recorded `txId: "0.0.11745810@1796509080.117761114"`, `state: "UNCERTAIN"`, `status: "RECONCILIATION_REQUIRED"`; Mirror Node `/api/v1/transactions/0.0.11745810-1796509080-117761114` returned `HTTP/2 404`.

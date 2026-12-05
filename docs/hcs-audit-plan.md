@@ -125,3 +125,17 @@
   3. `reconciles unresolved message SUBMIT_ATTEMPTED and handles partial completion (HOLD published, EXECUTE not sent)` — **PASS**
   4. `enforces feeCeilingHbar before any topic creation or message submission` — **PASS**
 - **Full Check**: `npm run build` (`0`), `npm run typecheck` (`0`), `npm test` (**69/69 passed across 15 suites**).
+
+---
+
+## 5. SHA-256 Reconciliation Tightening & Live Publish Attempt (`2026-12-06`)
+
+- **SHA-256 Payload Verification (`src/hcs/testnetPublisher.ts`, `test/hcs-publisher.test.ts`)**:
+  - During `SUBMIT_ATTEMPTED` / `UNCERTAIN` reconciliation, `OneShotHcsOrchestrator` decodes the Mirror Node topic message, computes its UTF-8 `sha256`, and compares it against `stored.payloadSha256` before marking `PUBLISHED`. On mismatch (`PAYLOAD_SHA256_MISMATCH`), it marks `UNCERTAIN` and stops with `RECONCILIATION_REQUIRED`.
+  - Regression test `stops with RECONCILIATION_REQUIRED and leaves message UNCERTAIN if decoded Mirror Node SHA-256 mismatches stored payloadSha256` passes (`5/5` in `test/hcs-publisher.test.ts`; **70/70** total across **15 suites**).
+  - Configured SDK `maxTransactionFee`: `0.25 HBAR` (`TopicCreateTransaction`) + `0.05 HBAR` × 2 (`TopicMessageSubmitTransaction`) = `0.35 HBAR` total <= `0.5 HBAR` ceiling.
+- **Live Publish Attempt — Blocked by Sandbox gRPC Proxy**:
+  - **Command**: `npm run hcs-audit -- --publish --confirm-hcs-publish --fee-ceiling-hbar 0.5`
+  - **Error**: Sandbox proxy blocked raw Hedera consensus gRPC port `50211` (`Failed to connect to <node-ip>:50211 through proxy 127.0.0.1:58261 with status 400`, `GrpcServiceError: Status: DEADLINE_EXCEEDED, Code: 4`).
+  - **Restart-Safe Outcome**: `.hcs-audit.sqlite` recorded `txId: "0.0.11745810@1796509080.117761114"`, `state: "UNCERTAIN"`, and returned `status: "RECONCILIATION_REQUIRED"` (zero topic created, zero messages submitted, zero HBAR spent). Mirror Node `GET /api/v1/transactions/0.0.11745810-1796509080-117761114` returned `HTTP/2 404` (never reached consensus).
+  - **Next Step**: Can be run from an unproxied local terminal outside the sandbox (`npm run hcs-audit -- --publish --confirm-hcs-publish --fee-ceiling-hbar 0.5`) after clearing the un-broadcast `.hcs-audit.sqlite` row or letting `0.0.11745810@1796509080.117761114` expire.
