@@ -221,3 +221,18 @@
 - **Fail-Closed Step 1 & Step 2 Gate (`src/cli/agentDemo.ts`)**: `runAgentDemoCli` preserves existing-occurrence reconciliation first, and for new occurrences requires BOTH Step 1 (`modelValid === true && modelRecommendation === 'HOLD' && policyOutcome === 'HOLD'`) and Step 2 (`modelValid === true && modelRecommendation === 'EXECUTE' && policyOutcome === 'ELIGIBLE_UNDER_POLICY'`) in both `--dry-run` and `--execute`. Any validation/API failure (e.g., `!modelValid`, timeout, HTTP 429, or policy/model mismatch) returns `status: "BLOCKED"` with `blockedStep` (`"STEP_1"` | `"STEP_2"`) and `blockedReason`, with zero signing and zero broadcast calls.
 - **Regression Test (`test/agent-demo.test.ts`)**: Added `blocks both --dry-run and --execute when Step 1 fails (e.g. HTTP 429) even if Step 2 returns valid EXECUTE` (`7/7` passing in suite).
 - **Checks**: `npm run typecheck` (0 errors), `npm test` (offline, **55/55 passed** across **11 suites**), and `npm run agent-demo -- --dry-run` (`READY_FOR_APPROVAL`, Step 1 `HOLD` `674ms`, Step 2 `EXECUTE` `970ms`, fresh quote `5.554399 SAUCE`, `minOut` `5.498855 SAUCE`, `estimatedFeeHbar: 0.297022080000000000 HBAR <= 2.5 HBAR`, `signingCalls: 0`, `broadcastCalls: 0`).
+
+### Approved Gate 4 Live Execution & Repeat-Trigger Verification (`2026-12-06`)
+- **Explicit Approval**: Builder approved executing **one** `0.1 HBAR -> SAUCE` swap on Hedera Testnet using `occurrenceKey: "hedera-testnet-v1-hbar-sauce-demo-01"` and a `2.5` test HBAR max fee ceiling.
+- **Run 1 (`npm run agent-demo -- --execute --confirm-agent-demo --fee-ceiling-hbar 2.5`)**:
+  - `mode`: `"AGENT_DEMO_LIVE_EXECUTION"`, `status`: `"CONFIRMED"`, `provenanceLabel`: `"DEMO_ADAPTED_REPLAY"`
+  - Step 1 (Partial V2-only): `runnerStatus: "HELD"`, `modelRecommendation: "HOLD"`, `signed: false`, `broadcast: false`
+  - Step 2 (Explicit matching V1): `runnerStatus: "CONFIRMED"`, `modelRecommendation: "EXECUTE"`, `signed: true`, `broadcast: true`
+  - `txHash`: `0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb`, `nonce`: `1`
+  - HashScan: https://hashscan.io/testnet/transaction/0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb
+  - Receipt & Mirror Node: `blockNumber: 43974941`, `gasUsed: 143867`, `effectiveGasPriceWei: 1830000000000`, `actualFeeWei: 263276610000000000` (`0.26327661 HBAR` <= `2.5 HBAR`), `contractResultStatus: "SUCCESS"`, `transactionId: "0.0.7314364-1796499566-012175933"`, `consensusTimestamp: "1796499569.786681032"`
+  - Balances (`0.0.11745810`): HBAR `8.25510698 -> 7.89183037 HBAR`; SAUCE `5.576996 -> 11.131395 SAUCE` (`+5.554399 SAUCE` = `5554399` units, matching `expectedOut: 5.554399 SAUCE` and >= `minOut: 5.498855 SAUCE`)
+  - In-process `retriggerOutcome`: `status: "ALREADY_CONFIRMED"`, `additionalSignCalls: 0`, `additionalBroadcastCalls: 0`
+- **Run 2 (CLI Re-Trigger: `npm run agent-demo -- --execute --confirm-agent-demo --fee-ceiling-hbar 2.5`)**:
+  - `status: "ALREADY_CONFIRMED"`, `signingCalls: 0`, `broadcastCalls: 0`
+  - Returned stored `CONFIRMED` record (`txHash: 0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb`, `nonce: 1`, `beforeSauceUnits: "5576996"`, `actualSauceDeltaUnits: "5554399"`).

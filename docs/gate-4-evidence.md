@@ -1,6 +1,6 @@
-# Gate 4 Prep Verification Evidence — Hedera Swap Preflight
+# Gate 4 Verification Evidence — Hedera Swap Preflight
 
-**Status**: `READY_FOR_APPROVAL` (Groq `openai/gpt-oss-20b` + Step 1/Step 2 Valid-Model Gate + Stable Occurrence ID + Dry-Run Verified; Paused for Explicit User Approval — Zero Signing / Zero Broadcasting)  
+**Status**: `GATE_4_COMPLETE` (Approved `openai/gpt-oss-20b` + Hedera Testnet Live Execution & Duplicate Re-Trigger Verified)  
 **Date**: 2026-12-05 / 2026-12-06
 
 ---
@@ -50,26 +50,50 @@ Executed with `NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem npm run benchmark:gate3` (`
 
 ---
 
-## 4. Fresh Live Groq Dry-Run Replay & Swap Preview (`npm run agent-demo -- --dry-run`)
+## 4. Pre-Execution Live Dry-Run Replay (`npm run agent-demo -- --dry-run`)
 
-- **Command**: `npm run agent-demo -- --dry-run` (live Groq `openai/gpt-oss-20b` + live Testnet quote/simulation; `signingCalls: 0`, `broadcastCalls: 0`)
-- **Result**: Exited `0`, `status: "READY_FOR_APPROVAL"`, `model: "openai/gpt-oss-20b"`, `occurrenceKey: "hedera-testnet-v1-hbar-sauce-demo-01"`, `dueWindow: "2026-12-05-gate4-demo-01"`, `sqliteDbPath: ".agent-demo.sqlite"`
-- **Step 1 — Partial V2-Only Clearance (`DEMO_ADAPTED_REPLAY`)**:
-  - `policyOutcome: "HOLD"`, `modelRecommendation: "HOLD"` (`modelValid: true`, `674 ms`, `signingCalls: 0`)
-- **Step 2 — Explicit Matching V1 Clearance (`DEMO_ADAPTED_REPLAY`)**:
-  - `policyOutcome: "ELIGIBLE_UNDER_POLICY"`, `modelRecommendation: "EXECUTE"` (`modelValid: true`, `970 ms`, citation: `"Resolved: SaucerSwap V1 Testnet swaps restored"`)
-- **Live Testnet Swap Preview (Hedera Testnet `296`, Router `0.0.19264`, Account `0.0.11745810` / `0xa2aa7789bcd1d1bc1c401294f42d5bee58d2c113`)**:
-  - **Current Balances**: `8.25510698 HBAR`, `sauceAssociated: true`, `5.576996 SAUCE`
-  - **Input**: `0.1 HBAR` (`100000000000000000` weibars tx value / `10000000` WHBAR base units)
-  - **Live Quote (`getAmountsOut`)**: `5.554399 SAUCE` (`5554399` base units)
-  - **Min Output (`100 bps` / 1% slippage)**: `5.498855 SAUCE` (`5498855` base units)
-  - **Simulation (`simulateContract`)**: `simulationSucceeded: true`
-  - **Fee Estimate vs Ceiling**: `estimatedGas: 154699`, `gasPriceWei: 1920000000000`, `estimatedFeeHbar: 0.297022080000000000 HBAR` <= `feeCeilingHbar: 2.5 HBAR` (`withinCeiling: true`)
-  - **Expiry**: `300s` (`2026-12-05T19:30:51.000Z`)
+- **Command**: `npm run agent-demo -- --dry-run` (`signingCalls: 0`, `broadcastCalls: 0`)
+- **Result**: `status: "READY_FOR_APPROVAL"`, `model: "openai/gpt-oss-20b"`, `occurrenceKey: "hedera-testnet-v1-hbar-sauce-demo-01"`, `dueWindow: "2026-12-05-gate4-demo-01"`
+- **Step 1**: `policyOutcome: "HOLD"`, `modelRecommendation: "HOLD"` (`modelValid: true`, `674 ms`, `signingCalls: 0`)
+- **Step 2**: `policyOutcome: "ELIGIBLE_UNDER_POLICY"`, `modelRecommendation: "EXECUTE"` (`modelValid: true`, `970 ms`)
+- **Preview**: `0.1 HBAR` -> `5.554399 SAUCE` (`minOut` `5.498855 SAUCE` @ 100 bps), `simulationSucceeded: true`, `estimatedFeeHbar: 0.297022080000000000 HBAR` <= `2.5 HBAR` (`withinCeiling: true`), `expiry: 300s` (`2026-12-05T19:30:51.000Z`).
 
 ---
 
-## 5. Preservation & Pause-for-Approval Status
+## 5. Approved Live Gate 4 Execution & Duplicate Re-Trigger Verification
 
-- `src/testnet/smokeSwap.ts` and `docs/gate-1-evidence.md` preserved untouched; `.agent-demo.sqlite` not reset; zero credentials, private keys, or signed tx bytes in Git, SQLite, code, or docs.
-- **Pause Status**: **Paused at `READY_FOR_APPROVAL`** — awaiting explicit user approval before any `--execute --confirm-agent-demo --fee-ceiling-hbar 2.5` run.
+**Approval**: Builder explicitly approved executing **one** `0.1 HBAR -> SAUCE` swap on Hedera Testnet using `hedera-testnet-v1-hbar-sauce-demo-01` with a `2.5` test HBAR max fee ceiling.
+
+### Run 1 — Live Execution (`npm run agent-demo -- --execute --confirm-agent-demo --fee-ceiling-hbar 2.5`)
+- **Mode / Status**: `AGENT_DEMO_LIVE_EXECUTION` / **`CONFIRMED`** (`provenanceLabel: "DEMO_ADAPTED_REPLAY"`)
+- **Occurrence**: `occurrenceKey: "hedera-testnet-v1-hbar-sauce-demo-01"`, `dueWindow: "2026-12-05-gate4-demo-01"`
+- **Step 1 (Partial V2-only clearance)**: `runnerStatus: "HELD"`, `modelRecommendation: "HOLD"`, `signed: false`, `broadcast: false` (citations: `"SaucerSwap V1 and V2 Testnet swap disruption"`, `"SaucerSwap V2 swaps on Hedera Testnet are restored; V1 swap routing on 0.0.19264 remains under investigation."`)
+- **Step 2 (Explicit matching V1 clearance)**: `runnerStatus: "CONFIRMED"`, `modelRecommendation: "EXECUTE"`, `signed: true`, `broadcast: true` (citations: `"Resolved: SaucerSwap V1 Testnet swaps restored"`, `"SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed."`)
+- **Transaction Identity**:
+  - `txHash`: `0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb`
+  - `nonce`: `1`
+  - **HashScan**: https://hashscan.io/testnet/transaction/0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb
+- **Relay Receipt & Mirror Node Record**:
+  - `blockNumber`: `"43974941"`
+  - `gasUsed`: `"143867"`
+  - `effectiveGasPriceWei`: `"1830000000000"`
+  - `actualFeeWei`: `"263276610000000000"` (`0.26327661 HBAR` <= `2.5 HBAR` ceiling)
+  - `contractResultStatus`: `"SUCCESS"`
+  - `transactionId`: `"0.0.7314364-1796499566-012175933"`
+  - `consensusTimestamp`: `"1796499569.786681032"`
+- **Before -> After Balances (`0.0.11745810`)**:
+  - **HBAR**: `8.25510698 HBAR` (`825510698` tinybars) -> `7.89183037 HBAR` (`789183037` tinybars)
+  - **SAUCE (`0.0.1183558`)**: `5.576996 SAUCE` (`5576996` units) -> `11.131395 SAUCE` (`11131395` units)
+  - **SAUCE Received**: `+5.554399 SAUCE` (`5554399` units; matches `expectedOut: 5.554399 SAUCE`, `>= minOut: 5.498855 SAUCE`)
+- **In-Process Re-Trigger**: `status: "ALREADY_CONFIRMED"`, `signed: false`, `broadcast: false`, `additionalSignCalls: 0`, `additionalBroadcastCalls: 0`
+
+### Run 2 — CLI Duplicate Re-Trigger (`npm run agent-demo -- --execute --confirm-agent-demo --fee-ceiling-hbar 2.5`)
+- **Status**: **`ALREADY_CONFIRMED`**
+- **Signing / Broadcast Calls**: `signingCalls: 0`, `broadcastCalls: 0`
+- **Stored Record**: `{ state: "CONFIRMED", txHash: "0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb", nonce: 1, beforeSauceUnits: "5576996", actualSauceDeltaUnits: "5554399" }`
+
+---
+
+## 6. Preservation & Secrets Hygiene
+
+- `src/testnet/smokeSwap.ts` and `docs/gate-1-evidence.md` preserved untouched; zero private keys, credentials, or raw signed tx bytes in Git, SQLite, code, or docs.
