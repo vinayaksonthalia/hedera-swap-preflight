@@ -17,3 +17,7 @@ secrets/
 .DS_Store
 *.log
 npm-debug.log*
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*

@@ -62,3 +62,44 @@
   - `cli-builder`: Scaffolded `hedera-swap-preflight/`, implemented `src/preflight/*`, `src/adapters/hedera.ts`, `src/cli/index.ts`, `src/testnet/smokeSwap.ts`, and `test/preflight.test.ts`.
   - `docs-scribe`: Authored and updated `docs/build-log.md` and `docs/gate-1-evidence.md`.
   - `verifier`: Independently verified code, tests, CLI output, smoke-swap receipt, and documentation accuracy.
+
+---
+
+## 2026-12-05 — Gate 2: Offline Frozen Cases, Deterministic Baseline & SQLite Recovery
+
+### Decisions
+1. **Strict Offline Scope**: Gate 2 is 100% offline. No chain writes, live RPC calls, or model integrations were added, and `src/testnet/smokeSwap.ts` and `test/preflight.test.ts` were preserved untouched.
+2. **Frozen Advisory Case Set (`test/fixtures/advisory-cases.json`, `test/fixtures/advisory-cases.ts`)**:
+   - Froze 16 advisory evaluation cases anchored to the pinned `0.1 HBAR -> SAUCE` Hedera Testnet occurrence (`chainId: 296`, SaucerSwap V1 `0.0.19264`, `WHBAR 0.0.15058 -> SAUCE 0.0.1183558`, recipient `0.0.11745810`).
+   - Split evenly into `development` (8 cases) and `held-out` (8 cases), keeping `paraphraseGroup` entries together in a single split so no paraphrase leaks across splits.
+   - Labeled every case's provenance (`historical`, `adapted`, `synthetic`), expected public result (`APPLIES` | `OUT_OF_SCOPE` | `NEEDS_REVIEW`), and expected private outcome (`HOLD` | `REVIEW` | `ELIGIBLE_UNDER_POLICY`).
+3. **Pure Deterministic Stateful Baseline (`src/preflight/types.ts`, `src/preflight/evaluator.ts`)**:
+   - Implemented `evaluateAdvisoryState` in pure TypeScript with zero dependencies on wallet, RPC, disk, UI, or model service.
+   - Enforces route scope, `trustedSources` allowlist, `revision`/`publishedAt` update ordering, negation & partial-clearance checks, equal-revision contradiction detection, staleness, and `expiry`.
+4. **Durable SQLite Occurrence Tracking & Recovery (`src/testnet/occurrenceStore.ts`, `src/testnet/runner.ts`)**:
+   - Used Node.js built-in `node:sqlite` (`DatabaseSync`) with WAL mode and `BEGIN IMMEDIATE` atomic claims keyed by `occurrenceKey`, binding `policyRevision`, `evidenceRevision`, and `expiryMs` and reserving mandate budget before submission work.
+   - Added `*.sqlite`, `*.sqlite-*`, `*.db`, and `*.db-*` to `.gitignore`.
+   - Persisted `SIGNED_NOT_SENT` (`txHash` + `nonce`) and `BROADCAST_PENDING` before mock broadcast, keeping all mock-RPC calls outside SQLite transactions and never storing private keys or raw signed transaction bytes.
+   - Reconciles `SIGNED_NOT_SENT` and `BROADCAST_PENDING` by original `txHash` without re-signing or issuing duplicate replacements, and asserts zero signing calls when `HOLD`, `REVIEW`, or expired.
+
+### Commands & Results (Offline)
+- `git add docs/build-log.md docs/gate-1-evidence.md && git commit -m "docs(gate-1): record Gate 1 build log and evidence"` -> committed Gate 1 docs (`3abd2e9`).
+- `npm run typecheck` (`tsc --noEmit`): Exited `0`, 0 TypeScript errors.
+- `npm test` (`tsx --test test/*.test.ts`): Exited `0`, **34/34 passed** across **7 suites** (0 failed, 0 skipped):
+  - `Gate 2 Frozen Advisory Cases — Split Integrity`: 1/1
+  - `Gate 2 Deterministic Baseline — development split (8 cases)`: 8/8
+  - `Gate 2 Deterministic Baseline — held-out split (8 cases)`: 8/8
+  - Gate 1 unit tests (`Integer amount conversions`, `Minimum output calculation`, `Network and route validation`): 11/11
+  - `Gate 2 SQLite occurrence tracking and recovery`: 6/6
+
+### Failures & Fixes
+- **Transient Parallel Typecheck Conflict**: During parallel Gate 2 development, `@cli-builder`'s intermediate `npm run typecheck` observed 8 temporary TypeScript errors in `@store-builder`'s in-progress `src/testnet/occurrenceStore.ts`. Once `@store-builder` completed implementation, `npm run typecheck` exited `0` with 0 errors across the entire repository.
+
+### Blockers
+- None.
+
+### AI Assistance Attribution (Gate 2)
+- `cli-builder`: Created `src/preflight/types.ts`, `src/preflight/evaluator.ts`, `test/fixtures/advisory-cases.json`, `test/fixtures/advisory-cases.ts`, and `test/baseline.test.ts`.
+- `store-builder`: Created `src/testnet/occurrenceStore.ts`, `src/testnet/runner.ts`, `test/recovery.test.ts`, and updated `.gitignore` for SQLite files.
+- `docs-scribe`: Committed Gate 1 docs (`3abd2e9`), updated `docs/build-log.md`, and authored `docs/gate-2-evidence.md`.
+- `verifier`: Independently verified offline typecheck, all 34 tests, `smokeSwap.ts` preservation, `.gitignore`, and Gate 2 documentation.
