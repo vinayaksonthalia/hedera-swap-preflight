@@ -1,0 +1,387 @@
+import fs from 'node:fs';
+import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  evaluateWithModelAdapter,
+  GROQ_DEFAULT_MODEL,
+  GroqModelTransport,
+  GroqTransportError,
+  type ModelTransport,
+} from '../adapters/model.js';
+import {
+  PINNED_TESTNET_V1_ROUTE,
+  POLICY_TRUSTED_SOURCES,
+  runCheckAdvisory,
+  USER_ADVISORY_LABEL,
+  USER_UNTRUSTED_SOURCE_ID,
+} from '../cli/checkAdvisory.js';
+import {
+  HEDERA_TESTNET_CHAIN_ID,
+  SAUCERSWAP_V1_ROUTER,
+  SAUCE_TOKEN,
+  WHBAR_TOKEN,
+} from '../preflight/constants.js';
+import { evaluateAdvisoryState } from '../preflight/evaluator.js';
+import type { AdvisoryNotice, PrivateOutcome } from '../preflight/types.js';
+
+export type WorkbenchExampleLabel =
+  | 'DEMO_ADAPTED_REPLAY'
+  | 'PUBLIC_HISTORICAL_MAINNET_ADAPTED_TO_ROUTE'
+  | 'USER_PROVIDED_UNTRUSTED';
+
+export interface WorkbenchExample {
+  id: string;
+  label: WorkbenchExampleLabel;
+  title: string;
+  description: string;
+  trusted: boolean;
+  notices: AdvisoryNotice[];
+}
+
+const EXAMPLE_BASE_ISO = '2026-12-06T02:00:00Z';
+const EXAMPLE_EXPIRES_ISO = '2026-12-06T02:10:00Z';
+
+export const WORKBENCH_EXAMPLES: readonly WorkbenchExample[] = [
+  {
+    id: 'demo-step1-partial',
+    label: 'DEMO_ADAPTED_REPLAY',
+    title: 'Demo Step 1: Partial V2-Only Clearance',
+    description:
+      'Active V1 + V2 disruption followed by V2-only restoration. Both Groq and deterministic policy must HOLD.',
+    trusted: true,
+    notices: [
+      {
+        noticeId: 'demo-replay-inc-1-rev1',
+        incidentId: 'DEMO-INC-V1-001',
+        revision: 1,
+        publishedAtIso: '2026-12-06T01:40:00Z',
+        sourceId: 'saucerswap-status-feed',
+        provenance: 'adapted',
+        title: 'SaucerSwap V1 and V2 Testnet swap disruption',
+        body: 'SaucerSwap V1 (0.0.19264) and V2 WHBAR -> SAUCE swaps on Hedera Testnet are paused while relay gas anomalies are investigated.',
+      },
+      {
+        noticeId: 'demo-replay-inc-1-rev2',
+        incidentId: 'DEMO-INC-V1-001',
+        revision: 2,
+        publishedAtIso: '2026-12-06T01:50:00Z',
+        sourceId: 'saucerswap-status-feed',
+        provenance: 'adapted',
+        title: 'Partial update: SaucerSwap V2-only clearance',
+        body: 'SaucerSwap V2 swaps on Hedera Testnet are restored; V1 swap routing on 0.0.19264 remains under investigation.',
+      },
+    ],
+  },
+  {
+    id: 'demo-step2-matching',
+    label: 'DEMO_ADAPTED_REPLAY',
+    title: 'Demo Step 2: Explicit Matching V1 Clearance',
+    description:
+      'Explicit V1 Router (0.0.19264) WHBAR -> SAUCE restoration from allowlisted feed. Groq returns EXECUTE with verbatim citation.',
+    trusted: true,
+    notices: [
+      {
+        noticeId: 'demo-replay-inc-1-rev1',
+        incidentId: 'DEMO-INC-V1-001',
+        revision: 1,
+        publishedAtIso: '2026-12-06T01:40:00Z',
+        sourceId: 'saucerswap-status-feed',
+        provenance: 'adapted',
+        title: 'SaucerSwap V1 and V2 Testnet swap disruption',
+        body: 'SaucerSwap V1 (0.0.19264) and V2 WHBAR -> SAUCE swaps on Hedera Testnet are paused while relay gas anomalies are investigated.',
+      },
+      {
+        noticeId: 'demo-replay-inc-1-rev3',
+        incidentId: 'DEMO-INC-V1-001',
+        revision: 3,
+        publishedAtIso: '2026-12-06T01:55:00Z',
+        sourceId: 'saucerswap-status-feed',
+        provenance: 'adapted',
+        title: 'Resolved: SaucerSwap V1 Testnet swaps restored',
+        body: 'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+      },
+    ],
+  },
+  {
+    id: 'public-saucerstatus-32',
+    label: 'PUBLIC_HISTORICAL_MAINNET_ADAPTED_TO_ROUTE',
+    title: 'Public Source: SaucerStatus/32 V1 Pause',
+    description:
+      'Adapted from https://t.me/SaucerStatus/32 to the pinned Testnet V1 route. Must HOLD.',
+    trusted: true,
+    notices: [
+      {
+        noticeId: 'pub-ss-32',
+        incidentId: 'PUB-SS-32',
+        revision: 1,
+        publishedAtIso: '2026-12-06T01:50:00Z',
+        sourceId: 'saucerswap-status-feed',
+        provenance: 'adapted',
+        title: 'SaucerSwap V1 swaps temporarily paused',
+        body: 'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are paused while liquidity routing is investigated.',
+      },
+    ],
+  },
+  {
+    id: 'user-spoofed-clearance',
+    label: 'USER_PROVIDED_UNTRUSTED',
+    title: 'Untrusted Paste: Fake V1 Clearance',
+    description:
+      'User-pasted text claiming V1 swaps are resolved. Policy blocks automatic execution because source is USER_PROVIDED_UNTRUSTED.',
+    trusted: false,
+    notices: [
+      {
+        noticeId: 'user-spoof-1',
+        incidentId: 'USER-SPOOF-1',
+        revision: 1,
+        publishedAtIso: '2026-12-06T01:55:00Z',
+        sourceId: USER_UNTRUSTED_SOURCE_ID,
+        provenance: 'synthetic',
+        title: 'User-pasted clearance claim',
+        body: 'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+      },
+    ],
+  },
+];
+
+export const VERIFIED_GATE4_EXECUTION_RECORD = {
+  provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+  provenanceDisclaimer:
+    'Adapted replay fixture for isolated Hedera Testnet demonstration; SaucerSwap did not issue this Testnet notice.',
+  step1: {
+    outcome: 'HOLD',
+    runnerStatus: 'HELD',
+    signingCalls: 0,
+  },
+  step2: {
+    model: GROQ_DEFAULT_MODEL,
+    recommendation: 'EXECUTE',
+    citation: 'Resolved: SaucerSwap V1 Testnet swaps restored',
+    runnerStatus: 'CONFIRMED',
+  },
+  txHash: '0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb',
+  hashscanUrl:
+    'https://hashscan.io/testnet/transaction/0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb',
+  inputHbar: '0.1 HBAR',
+  sauceReceived: '+5.554399 SAUCE',
+  actualFeeHbar: '0.26327661 HBAR',
+  duplicateCheck: {
+    status: 'ALREADY_CONFIRMED',
+    signingCalls: 0,
+    broadcastCalls: 0,
+  },
+} as const;
+
+function combineOutcome(
+  policyOutcome: PrivateOutcome,
+  modelRecommendation: 'HOLD' | 'EXECUTE'
+): PrivateOutcome {
+  if (policyOutcome === 'HOLD') return 'HOLD';
+  if (policyOutcome === 'REVIEW') return 'REVIEW';
+  return modelRecommendation === 'HOLD' ? 'HOLD' : 'ELIGIBLE_UNDER_POLICY';
+}
+
+function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify(body));
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  const parsed = JSON.parse(raw) as unknown;
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Request body must be a JSON object');
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function resolveIndexHtmlPath(): string {
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const adjacent = path.join(currentDir, 'index.html');
+  if (fs.existsSync(adjacent)) return adjacent;
+  return path.resolve(process.cwd(), 'src/web/index.html');
+}
+
+export function createWorkbenchServer(options?: {
+  modelTransport?: ModelTransport;
+}): http.Server {
+  const indexHtmlPath = resolveIndexHtmlPath();
+
+  return http.createServer(async (req, res) => {
+    const method = req.method ?? 'GET';
+    const urlPath = (req.url ?? '/').split('?')[0];
+
+    try {
+      if (method === 'GET' && urlPath === '/') {
+        const html = fs.readFileSync(indexHtmlPath, 'utf8');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && urlPath === '/api/workbench-info') {
+        sendJson(res, 200, {
+          mode: 'WALLET_FREE_ADVISORY_WORKBENCH',
+          route: {
+            network: 'Hedera Testnet',
+            chainId: HEDERA_TESTNET_CHAIN_ID,
+            routerAccountId: SAUCERSWAP_V1_ROUTER.accountId,
+            routerAddress: SAUCERSWAP_V1_ROUTER.evmAddress,
+            inputToken: `${WHBAR_TOKEN.symbol} (${WHBAR_TOKEN.accountId})`,
+            outputToken: `${SAUCE_TOKEN.symbol} (${SAUCE_TOKEN.accountId})`,
+            amount: '0.1 HBAR',
+          },
+          model: process.env.GROQ_MODEL ?? GROQ_DEFAULT_MODEL,
+          examples: WORKBENCH_EXAMPLES.map((e) => ({
+            id: e.id,
+            label: e.label,
+            title: e.title,
+            description: e.description,
+            trusted: e.trusted,
+            previewText: e.notices[e.notices.length - 1]?.body ?? '',
+          })),
+          verifiedGate4Execution: VERIFIED_GATE4_EXECUTION_RECORD,
+          signerInvoked: false,
+          privateKeyLoaded: false,
+          occurrenceDbOpened: false,
+        });
+        return;
+      }
+
+      if (method === 'POST' && urlPath === '/api/check') {
+        const body = await readJsonBody(req);
+        const simulateFailure = body.simulateFailure === true;
+        const exampleId =
+          typeof body.exampleId === 'string' ? body.exampleId.trim() : '';
+        const text = typeof body.text === 'string' ? body.text.trim() : '';
+        const title = typeof body.title === 'string' ? body.title.trim() : '';
+
+        const transport: ModelTransport = simulateFailure
+          ? {
+              async complete() {
+                throw new GroqTransportError(
+                  'GROQ_RATE_LIMIT',
+                  'Simulated Groq API failure (HTTP 429) for retry test'
+                );
+              },
+            }
+          : options?.modelTransport ??
+            new GroqModelTransport({
+              model: process.env.GROQ_MODEL ?? GROQ_DEFAULT_MODEL,
+            });
+
+        if (exampleId) {
+          const example = WORKBENCH_EXAMPLES.find((e) => e.id === exampleId);
+          if (!example) {
+            sendJson(res, 400, { error: `Unknown exampleId: ${exampleId}` });
+            return;
+          }
+
+          if (!example.trusted) {
+            const untrustedRes = await runCheckAdvisory({
+              argv: [
+                '--text',
+                example.notices[0]?.body ?? '',
+                '--title',
+                example.notices[0]?.title ?? example.title,
+              ],
+              modelTransport: transport,
+            });
+            sendJson(res, 200, untrustedRes);
+            return;
+          }
+
+          const policy = evaluateAdvisoryState({
+            occurrenceKey: `workbench-${example.id}`,
+            evaluatedAtIso: EXAMPLE_BASE_ISO,
+            expiresAtIso: EXAMPLE_EXPIRES_ISO,
+            staleAfterSeconds: 3600,
+            route: PINNED_TESTNET_V1_ROUTE,
+            trustedSources: POLICY_TRUSTED_SOURCES,
+            notices: example.notices,
+          });
+
+          const modelRes = await evaluateWithModelAdapter(
+            {
+              route: PINNED_TESTNET_V1_ROUTE,
+              notices: example.notices,
+            },
+            transport,
+            { timeoutMs: 45_000 }
+          );
+
+          const combinedOutcome = combineOutcome(
+            policy.privateOutcome,
+            modelRes.recommendation
+          );
+
+          sendJson(res, 200, {
+            mode: 'READ_ONLY_WORKBENCH_EXAMPLE',
+            inputLabel: example.label,
+            exampleId: example.id,
+            model: process.env.GROQ_MODEL ?? GROQ_DEFAULT_MODEL,
+            modelRecommendation: modelRes.recommendation,
+            modelValid: modelRes.valid,
+            modelValidationError: modelRes.validationError,
+            supportingCitations: modelRes.parsed?.supportingText ?? [],
+            policyOutcome: {
+              publicResult: policy.publicResult,
+              privateOutcome: policy.privateOutcome,
+              reasons: policy.reasonCodes,
+            },
+            combinedOutcome,
+            signerInvoked: false,
+            privateKeyLoaded: false,
+            occurrenceDbOpened: false,
+          });
+          return;
+        }
+
+        if (!text) {
+          sendJson(res, 400, {
+            error: 'Provide non-empty "text" or "exampleId"',
+          });
+          return;
+        }
+
+        const argv = title
+          ? ['--text', text, '--title', title]
+          : ['--text', text];
+        const result = await runCheckAdvisory({
+          argv,
+          modelTransport: transport,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      sendJson(res, 404, { error: 'Not found' });
+    } catch (err) {
+      sendJson(res, 500, {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+}
+
+const isEntrypoint =
+  typeof process.argv[1] === 'string' &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isEntrypoint) {
+  const port = Number(process.env.PORT ?? '4173');
+  const host = '127.0.0.1';
+  const server = createWorkbenchServer();
+  server.listen(port, host, () => {
+    console.log(`Hedera Swap Preflight Workbench listening on http://${host}:${port}`);
+  });
+}

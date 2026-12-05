@@ -1,0 +1,132 @@
+import { describe, it, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import type http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { ModelTransport } from '../src/adapters/model.js';
+import { createWorkbenchServer } from '../src/web/server.js';
+
+describe('Wallet-Free Advisory Workbench (offline tests)', () => {
+  let server: http.Server | null = null;
+
+  afterEach(async () => {
+    if (server) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      server = null;
+    }
+  });
+
+  async function startTestServer(modelTransport: ModelTransport): Promise<string> {
+    server = createWorkbenchServer({ modelTransport });
+    await new Promise<void>((resolve) => {
+      server!.listen(0, '127.0.0.1', () => resolve());
+    });
+    const addr = server.address() as AddressInfo;
+    return `http://127.0.0.1:${addr.port}`;
+  }
+
+  it('serves GET / HTML and GET /api/workbench-info with pinned route and verified Gate 4 record', async () => {
+    const baseUrl = await startTestServer({
+      async complete() {
+        return '{}';
+      },
+    });
+
+    const htmlRes = await fetch(`${baseUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.match(html, /Hedera Swap Preflight/);
+
+    const infoRes = await fetch(`${baseUrl}/api/workbench-info`);
+    assert.equal(infoRes.status, 200);
+    const info = (await infoRes.json()) as Record<string, unknown>;
+    const route = info.route as Record<string, unknown>;
+    assert.equal(route.chainId, 296);
+    assert.equal(route.routerAccountId, '0.0.19264');
+    assert.equal(info.signerInvoked, false);
+    assert.equal(info.privateKeyLoaded, false);
+    assert.equal(info.occurrenceDbOpened, false);
+
+    const g4 = info.verifiedGate4Execution as Record<string, unknown>;
+    assert.equal(
+      g4.txHash,
+      '0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb'
+    );
+  });
+
+  it('POST /api/check evaluates pasted text as USER_PROVIDED_UNTRUSTED and demo example as DEMO_ADAPTED_REPLAY', async () => {
+    const mockTransport: ModelTransport = {
+      async complete(_sys, userPrompt) {
+        if (userPrompt.includes('demo-replay-inc-1-rev3')) {
+          return JSON.stringify({
+            recommendation: 'EXECUTE',
+            relevantNoticeIds: ['demo-replay-inc-1-rev3'],
+            affectedRoute: 'SaucerSwap V1 Testnet WHBAR -> SAUCE',
+            incidentStatus: 'Resolved',
+            clearedScope: 'SaucerSwap V1 Testnet',
+            supportingText: [
+              'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+            ],
+          });
+        }
+        return JSON.stringify({
+          recommendation: 'HOLD',
+          relevantNoticeIds: ['user-notice-1'],
+          affectedRoute: 'SaucerSwap V1 Testnet WHBAR -> SAUCE',
+          incidentStatus: 'PARTIAL_CLEARANCE',
+          clearedScope: 'V2 only',
+          supportingText: ['V1 swaps still under investigation.'],
+        });
+      },
+    };
+
+    const baseUrl = await startTestServer(mockTransport);
+
+    // 1. Pasted untrusted advisory
+    const pasteRes = await fetch(`${baseUrl}/api/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: 'SaucerSwap V2 swaps restored; V1 swaps still under investigation.',
+      }),
+    });
+    assert.equal(pasteRes.status, 200);
+    const pasteJson = (await pasteRes.json()) as Record<string, unknown>;
+    assert.equal(pasteJson.inputLabel, 'USER_PROVIDED_UNTRUSTED');
+    assert.equal(pasteJson.modelRecommendation, 'HOLD');
+    assert.equal(pasteJson.combinedOutcome, 'REVIEW');
+    assert.equal(pasteJson.signerInvoked, false);
+    assert.equal(pasteJson.privateKeyLoaded, false);
+    assert.equal(pasteJson.occurrenceDbOpened, false);
+
+    // 2. Trusted demo example (Step 2 matching clearance)
+    const demoRes = await fetch(`${baseUrl}/api/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exampleId: 'demo-step2-matching' }),
+    });
+    assert.equal(demoRes.status, 200);
+    const demoJson = (await demoRes.json()) as Record<string, unknown>;
+    assert.equal(demoJson.inputLabel, 'DEMO_ADAPTED_REPLAY');
+    assert.equal(demoJson.modelRecommendation, 'EXECUTE');
+    assert.equal(demoJson.combinedOutcome, 'ELIGIBLE_UNDER_POLICY');
+    assert.equal(demoJson.signerInvoked, false);
+    assert.equal(demoJson.privateKeyLoaded, false);
+    assert.equal(demoJson.occurrenceDbOpened, false);
+
+    // 3. Simulated Groq failure -> fail-closed HOLD + error reason
+    const failRes = await fetch(`${baseUrl}/api/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: 'SaucerSwap V1 swaps operational.',
+        simulateFailure: true,
+      }),
+    });
+    assert.equal(failRes.status, 200);
+    const failJson = (await failRes.json()) as Record<string, unknown>;
+    assert.equal(failJson.modelValid, false);
+    assert.equal(failJson.modelRecommendation, 'HOLD');
+    assert.match(String(failJson.modelValidationError ?? ''), /GROQ_RATE_LIMIT/);
+    assert.equal(failJson.signerInvoked, false);
+  });
+});
