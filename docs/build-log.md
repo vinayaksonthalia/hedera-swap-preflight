@@ -236,3 +236,18 @@
 - **Run 2 (CLI Re-Trigger: `npm run agent-demo -- --execute --confirm-agent-demo --fee-ceiling-hbar 2.5`)**:
   - `status: "ALREADY_CONFIRMED"`, `signingCalls: 0`, `broadcastCalls: 0`
   - Returned stored `CONFIRMED` record (`txHash: 0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb`, `nonce: 1`, `beforeSauceUnits: "5576996"`, `actualSauceDeltaUnits: "5554399"`).
+
+---
+
+## 2026-12-06 — Submission & Demo Documentation Package
+
+### Deliverables Created
+- `README.md`: Project overview, model-vs-deterministic responsibility split, placeholder `.env` setup (`GROQ_API_KEY`, `HEDERA_TESTNET_PRIVATE_KEY`, `HEDERA_TESTNET_ACCOUNT_EVM`), command reference, honest `16/16` benchmark tie + 5 HTTP 429 fail-closed disclosure, `DEMO_ADAPTED_REPLAY` disclaimer, Gate 4 live execution (`0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb`), separate Gate 1 manual smoke test (`0x41efe2a62125c2a2ea6ce25d73eef3c11c1dbab8e6ce9462b25326b12dc60121`), and AI tooling attribution.
+- `docs/submission.md`: Draft ETHGlobal Hedera Smartest DeFi Agent submission text.
+- `docs/demo-script.md`: 2–4 minute narrated demo script (`0:00`–`3:15`) with exact commands and verified outputs.
+
+### AI Tooling Attribution
+- **Antigravity** + **Gemini 4 Hydrogen (Medium)**
+- **Codex**
+- **Groq** (`openai/gpt-oss-20b`)
+- **Local Ollama** (`gemma4:12b-mlx`)
