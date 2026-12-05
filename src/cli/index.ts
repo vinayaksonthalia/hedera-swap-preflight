@@ -50,6 +50,9 @@ interface CliArgs {
   signer?: string;
   recipient?: string;
   slippageBps: number;
+  executeSmokeSwap: boolean;
+  confirmSmokeSwap: boolean;
+  feeCeilingHbar?: string;
 }
 
 function parseArgs(argv: string[]): CliArgs {
@@ -69,6 +72,8 @@ function parseArgs(argv: string[]): CliArgs {
     signer: defaultSigner,
     recipient: defaultRecipient,
     slippageBps: DEFAULT_SLIPPAGE_BPS,
+    executeSmokeSwap: false,
+    confirmSmokeSwap: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -81,6 +86,12 @@ function parseArgs(argv: string[]): CliArgs {
       args.recipient = argv[++i];
     } else if (arg === '--slippage-bps' && argv[i + 1]) {
       args.slippageBps = Number(argv[++i]);
+    } else if (arg === '--execute-smoke-swap') {
+      args.executeSmokeSwap = true;
+    } else if (arg === '--confirm-smoke-swap') {
+      args.confirmSmokeSwap = true;
+    } else if (arg === '--fee-ceiling-hbar' && argv[i + 1]) {
+      args.feeCeilingHbar = argv[++i];
     }
   }
 
@@ -148,6 +159,27 @@ function formatHumanPreview(preview: SmokeSwapPreview): string {
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
+
+  if (args.executeSmokeSwap) {
+    if (!args.confirmSmokeSwap) {
+      throw new Error(
+        'Refusing to execute smoke swap without explicit --confirm-smoke-swap flag.'
+      );
+    }
+    if (!args.feeCeilingHbar) {
+      throw new Error(
+        'Refusing to execute smoke swap without explicit --fee-ceiling-hbar <amount>.'
+      );
+    }
+    const { executeApprovedSmokeSwap } = await import('../testnet/smokeSwap.js');
+    const result = await executeApprovedSmokeSwap({
+      feeCeilingHbar: args.feeCeilingHbar,
+      slippageBps: args.slippageBps,
+    });
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+
   const conversion = convertHbarAmount(FIXED_SMOKE_INPUT_HBAR);
   const client = createHederaTestnetClient();
 
