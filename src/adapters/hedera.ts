@@ -35,6 +35,7 @@ export interface QuoteResult {
   path: readonly [Address, Address];
   tinybarsIn: bigint;
   expectedSauceOut: bigint;
+  quotedAtMs: number;
 }
 
 export interface SimulationResult {
@@ -60,7 +61,8 @@ export function createHederaTestnetClient(
 
 export async function fetchVerifiedQuote(
   client: PublicClient,
-  tinybarsIn: bigint
+  tinybarsIn: bigint,
+  clock: () => number = Date.now
 ): Promise<QuoteResult> {
   const chainId = await client.getChainId();
   validateNetwork(chainId);
@@ -78,6 +80,7 @@ export async function fetchVerifiedQuote(
     functionName: 'getAmountsOut',
     args: [tinybarsIn, path],
   });
+  const quotedAtMs = clock();
 
   if (!Array.isArray(amounts) || amounts.length !== 2) {
     throw new Error(
@@ -96,6 +99,7 @@ export async function fetchVerifiedQuote(
     path,
     tinybarsIn,
     expectedSauceOut,
+    quotedAtMs,
   };
 }
 

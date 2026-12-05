@@ -112,6 +112,7 @@ export interface ModelGatedRunRequest {
     evidenceRevision?: string;
     quoteTimestampMs?: number;
     quoteBinding?: Partial<QuoteBoundSwapParams>;
+    expiryMs?: number;
     nowMs?: number;
   };
   modelDecision: ModelDecisionInput;
@@ -123,6 +124,7 @@ export interface ModelGatedRunRequest {
     sauceUnits: string;
     hbarTinybars: string;
   };
+  clock?: () => number;
   nowMs?: number;
 }
 
@@ -153,11 +155,12 @@ export class OccurrenceRunner {
   constructor(
     private readonly store: OccurrenceStore,
     private readonly signer: SwapSigner,
-    private readonly submitter: SwapSubmitter
+    private readonly submitter: SwapSubmitter,
+    private readonly clock?: () => number
   ) {}
 
   async execute(request: RunOccurrenceRequest): Promise<RunnerResult> {
-    const nowMs = request.nowMs ?? Date.now();
+    const nowMs = request.nowMs ?? (this.clock ?? Date.now)();
     const existing = this.store.getOccurrence(request.occurrenceKey);
 
     if (existing) {
@@ -368,7 +371,8 @@ export class OccurrenceRunner {
   async executeWithModelGate(
     request: ModelGatedRunRequest
   ): Promise<RunnerResult> {
-    const nowMs = request.nowMs ?? Date.now();
+    const activeClock = request.clock ?? this.clock;
+    const nowMs = request.nowMs ?? (activeClock ?? Date.now)();
     const existing = this.store.getOccurrence(request.occurrenceKey);
     if (existing) {
       return this.handleExistingOccurrence(existing, nowMs);
@@ -430,13 +434,21 @@ export class OccurrenceRunner {
     }
 
     // Recheck policy, quote freshness, revision, expiry, and budget immediately before signing.
+    // Never reuse the initial nowMs when a clock (or Date.now in default mode) is active.
     const latest = request.getLatestPreSignState?.();
-    const preSignNowMs = latest?.nowMs ?? nowMs;
+    const preSignNowMs =
+      latest?.nowMs ??
+      (activeClock
+        ? activeClock()
+        : request.nowMs !== undefined
+          ? request.nowMs
+          : Date.now());
     const preSignEvalInput = latest?.evaluationInput ?? request.evaluationInput;
     const preSignEvidenceRevision =
       latest?.evidenceRevision ?? request.evidenceRevision;
     const preSignQuoteTimestampMs =
       latest?.quoteTimestampMs ?? request.quote.quoteTimestampMs;
+    const preSignExpiryMs = latest?.expiryMs ?? request.expiryMs;
     const preSignQuoteBinding =
       request.quoteBinding && latest?.quoteBinding
         ? { ...request.quoteBinding, ...latest.quoteBinding }
@@ -451,7 +463,7 @@ export class OccurrenceRunner {
       quoteBinding: preSignQuoteBinding,
       evidenceRevision: preSignEvidenceRevision,
       expectedEvidenceRevision: request.expectedEvidenceRevision,
-      expiryMs: request.expiryMs,
+      expiryMs: preSignExpiryMs,
       budget: request.budget,
       nowMs: preSignNowMs,
       skipBudgetCapacityCheck: true,

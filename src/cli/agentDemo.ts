@@ -60,6 +60,7 @@ export interface RunAgentDemoOptions {
   occurrenceKey?: string;
   dueWindow?: string;
   nowMs?: number;
+  clock?: () => number;
   modelTransport?: ModelTransport;
   signer?: SwapSigner;
   submitter?: SwapSubmitter;
@@ -126,7 +127,10 @@ export async function runAgentDemoCli(
 
   const dbPath = options.dbPath ?? DEMO_REPLAY_DB_PATH;
   const dueWindow = options.dueWindow ?? DEMO_DUE_WINDOW;
-  const nowMs = options.nowMs ?? Date.now();
+  const clock =
+    options.clock ??
+    (options.nowMs !== undefined ? () => options.nowMs! : Date.now);
+  const nowMs = options.nowMs ?? clock();
   const occurrenceKey = args.occurrenceKey;
 
   const { OccurrenceStore } = await import('../testnet/occurrenceStore.js');
@@ -345,7 +349,7 @@ export async function runAgentDemoCli(
 
     const quote =
       options.liveQuote ??
-      (await fetchVerifiedQuote(client!, conversion.tinybarsQuoteUnits));
+      (await fetchVerifiedQuote(client!, conversion.tinybarsQuoteUnits, clock));
     const accountStatus =
       options.beforeAccountStatus ??
       (await fetchMirrorAccountStatus(DEMO_RECIPIENT_ACCOUNT_ID));
@@ -558,7 +562,8 @@ export async function runAgentDemoCli(
     const step2Runner = new OccurrenceRunner(
       store,
       countingSigner,
-      countingSubmitter
+      countingSubmitter,
+      clock
     );
 
     const step2Request = {
@@ -575,7 +580,7 @@ export async function runAgentDemoCli(
         supportingText: step2Model.parsed?.supportingText,
         reason: step2Model.validationError ?? undefined,
       },
-      quote: { quoteTimestampMs: nowMs, maxQuoteAgeMs: 60_000 },
+      quote: { quoteTimestampMs: quote.quotedAtMs, maxQuoteAgeMs: 60_000 },
       quoteBinding: {
         freshExpectedOutUnits: quote.expectedSauceOut.toString(),
         slippageBps: args.slippageBps,
@@ -595,7 +600,7 @@ export async function runAgentDemoCli(
         amountWeibars: conversion.weibarsTxValue.toString(),
         minOutUnits: minOut.toString(),
       },
-      nowMs,
+      clock,
     };
 
     const step2Result = await step2Runner.executeWithModelGate(step2Request);
@@ -604,7 +609,6 @@ export async function runAgentDemoCli(
     const broadcastCallsBeforeRetrigger = totalBroadcastCalls;
     const retriggerResult = await step2Runner.executeWithModelGate({
       ...step2Request,
-      nowMs: nowMs + 1000,
     });
 
     const txHash = step2Result.occurrence?.txHash ?? null;
@@ -614,6 +618,9 @@ export async function runAgentDemoCli(
     return {
       mode: 'AGENT_DEMO_LIVE_EXECUTION',
       status: step2Result.status,
+      reason: step2Result.reason,
+      signingCalls: totalSignCalls,
+      broadcastCalls: totalBroadcastCalls,
       executedAtIso: new Date(nowMs).toISOString(),
       provenanceLabel: DEMO_PROVENANCE_LABEL,
       provenanceDisclaimer: DEMO_PROVENANCE_DISCLAIMER,
