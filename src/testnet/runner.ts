@@ -1,3 +1,9 @@
+import { evaluateAdvisoryState } from '../preflight/evaluator.js';
+import type { EvaluationInput, RouteIdentity } from '../preflight/types.js';
+import {
+  PreflightValidationError,
+  validatePinnedRoute,
+} from '../preflight/validation.js';
 import {
   OccurrenceStore,
   type ClaimFailureReason,
@@ -58,12 +64,53 @@ export interface RunOccurrenceRequest {
   nowMs?: number;
 }
 
+export interface ModelDecisionInput {
+  recommendation: 'HOLD' | 'EXECUTE';
+  relevantNoticeIds?: readonly string[];
+  supportingText?: readonly string[];
+  reason?: string;
+}
+
+export interface QuoteFreshnessInput {
+  quoteTimestampMs: number;
+  maxQuoteAgeMs: number;
+}
+
+export interface BudgetCheckInput {
+  mandateId: string;
+  amountWeibars: string;
+  minOutUnits: string;
+}
+
+export interface ModelGatedRunRequest {
+  occurrenceKey: string;
+  dueWindow: string;
+  expiryMs: number;
+  policyRevision: string;
+  evidenceRevision: string;
+  expectedEvidenceRevision: string;
+  evaluationInput: EvaluationInput;
+  getLatestPreSignState?: () => {
+    evaluationInput?: EvaluationInput;
+    evidenceRevision?: string;
+    quoteTimestampMs?: number;
+    nowMs?: number;
+  };
+  modelDecision: ModelDecisionInput;
+  quote: QuoteFreshnessInput;
+  route: RouteIdentity;
+  budget: BudgetCheckInput;
+  nowMs?: number;
+}
+
 export type RunnerStatus =
   | 'HELD'
   | 'NEEDS_REVIEW'
   | 'EXPIRED'
+  | 'POLICY_BLOCKED'
   | 'CLAIM_REJECTED'
   | 'ALREADY_CLAIMED'
+  | 'BROADCAST_ATTEMPTED'
   | 'BROADCAST_PENDING'
   | 'CONFIRMED'
   | 'FAILED'
@@ -221,6 +268,405 @@ export class OccurrenceRunner {
       };
     }
 
+    if (
+      broadcastResult.status === 'PENDING' ||
+      broadcastResult.status === 'UNKNOWN'
+    ) {
+      const pending = this.store.markBroadcastPending({
+        occurrenceKey: signedRecord.occurrenceKey,
+        nowMs,
+      });
+      return {
+        status: 'BROADCAST_PENDING',
+        occurrence: pending,
+        signed: true,
+        broadcast: true,
+        reconciled: false,
+        reason: broadcastResult.status,
+      };
+    }
+
+    if (
+      broadcastResult.status === 'REJECTED' ||
+      broadcastResult.status === 'REVERTED'
+    ) {
+      const failed = this.store.markFailed({
+        occurrenceKey: signedRecord.occurrenceKey,
+        reason: broadcastResult.reason,
+        nowMs,
+      });
+      return {
+        status: 'FAILED',
+        occurrence: failed,
+        signed: true,
+        broadcast: true,
+        reconciled: false,
+        reason: broadcastResult.reason,
+      };
+    }
+
+    const confirmedResult = broadcastResult as Extract<
+      BroadcastResult,
+      { status: 'CONFIRMED' }
+    >;
+    if (
+      BigInt(confirmedResult.sauceDeltaUnits) < BigInt(signedRecord.minOutUnits)
+    ) {
+      const failed = this.store.markFailed({
+        occurrenceKey: signedRecord.occurrenceKey,
+        reason: `SLIPPAGE_MIN_OUT_NOT_MET: delta ${confirmedResult.sauceDeltaUnits} < minOut ${signedRecord.minOutUnits}`,
+        nowMs,
+      });
+      return {
+        status: 'FAILED',
+        occurrence: failed,
+        signed: true,
+        broadcast: true,
+        reconciled: false,
+        reason: failed.failureReason ?? undefined,
+      };
+    }
+
+    const confirmed = this.store.markConfirmed({
+      occurrenceKey: signedRecord.occurrenceKey,
+      txHash: signedRecord.txHash!,
+      sauceDeltaUnits: confirmedResult.sauceDeltaUnits,
+      nowMs,
+    });
+    return {
+      status: 'CONFIRMED',
+      occurrence: confirmed,
+      signed: true,
+      broadcast: true,
+      reconciled: false,
+    };
+  }
+
+  async executeWithModelGate(
+    request: ModelGatedRunRequest
+  ): Promise<RunnerResult> {
+    const nowMs = request.nowMs ?? Date.now();
+    const existing = this.store.getOccurrence(request.occurrenceKey);
+    if (existing) {
+      return this.handleExistingOccurrence(existing, nowMs);
+    }
+
+    const preClaimBlock = this.checkModelAndPolicyGate({
+      modelDecision: request.modelDecision,
+      evaluationInput: request.evaluationInput,
+      route: request.route,
+      quoteTimestampMs: request.quote.quoteTimestampMs,
+      maxQuoteAgeMs: request.quote.maxQuoteAgeMs,
+      evidenceRevision: request.evidenceRevision,
+      expectedEvidenceRevision: request.expectedEvidenceRevision,
+      expiryMs: request.expiryMs,
+      budget: request.budget,
+      nowMs,
+    });
+    if (preClaimBlock) {
+      return preClaimBlock;
+    }
+
+    const claim = this.store.claimOccurrence({
+      occurrenceKey: request.occurrenceKey,
+      mandateId: request.budget.mandateId,
+      dueWindow: request.dueWindow,
+      policyRevision: request.policyRevision,
+      evidenceRevision: request.evidenceRevision,
+      expiryMs: request.expiryMs,
+      amountWeibars: request.budget.amountWeibars,
+      minOutUnits: request.budget.minOutUnits,
+      nowMs,
+    });
+
+    if (!claim.claimed) {
+      if (
+        claim.reason === 'ALREADY_CLAIMED' ||
+        claim.reason === 'DUPLICATE_DUE_WINDOW'
+      ) {
+        return {
+          status: 'ALREADY_CLAIMED',
+          occurrence: claim.existing ?? null,
+          signed: false,
+          broadcast: false,
+          reconciled: false,
+          reason: claim.reason,
+        };
+      }
+      return {
+        status: 'CLAIM_REJECTED',
+        occurrence: null,
+        signed: false,
+        broadcast: false,
+        reconciled: false,
+        reason: claim.reason,
+      };
+    }
+
+    // Recheck policy, quote freshness, revision, expiry, and budget immediately before signing.
+    const latest = request.getLatestPreSignState?.();
+    const preSignNowMs = latest?.nowMs ?? nowMs;
+    const preSignEvalInput = latest?.evaluationInput ?? request.evaluationInput;
+    const preSignEvidenceRevision =
+      latest?.evidenceRevision ?? request.evidenceRevision;
+    const preSignQuoteTimestampMs =
+      latest?.quoteTimestampMs ?? request.quote.quoteTimestampMs;
+
+    const preSignBlock = this.checkModelAndPolicyGate({
+      modelDecision: request.modelDecision,
+      evaluationInput: preSignEvalInput,
+      route: request.route,
+      quoteTimestampMs: preSignQuoteTimestampMs,
+      maxQuoteAgeMs: request.quote.maxQuoteAgeMs,
+      evidenceRevision: preSignEvidenceRevision,
+      expectedEvidenceRevision: request.expectedEvidenceRevision,
+      expiryMs: request.expiryMs,
+      budget: request.budget,
+      nowMs: preSignNowMs,
+      skipBudgetCapacityCheck: true,
+    });
+
+    if (preSignBlock) {
+      const failed = this.store.markFailed({
+        occurrenceKey: claim.occurrence.occurrenceKey,
+        reason: preSignBlock.reason ?? preSignBlock.status,
+        nowMs: preSignNowMs,
+      });
+      return {
+        ...preSignBlock,
+        occurrence: failed,
+      };
+    }
+
+    let signedTx: { txHash: string; nonce: number; signedPayload?: string };
+    try {
+      signedTx = await this.signer.signSwap({
+        occurrenceKey: claim.occurrence.occurrenceKey,
+        mandateId: claim.occurrence.mandateId,
+        amountWeibars: claim.occurrence.amountWeibars,
+        minOutUnits: claim.occurrence.minOutUnits,
+        expiryMs: claim.occurrence.expiryMs,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unknown signing error';
+      const failed = this.store.markFailed({
+        occurrenceKey: claim.occurrence.occurrenceKey,
+        reason: `SIGNING_ERROR: ${message}`,
+        nowMs: preSignNowMs,
+      });
+      return {
+        status: 'FAILED',
+        occurrence: failed,
+        signed: false,
+        broadcast: false,
+        reconciled: false,
+        reason: failed.failureReason ?? undefined,
+      };
+    }
+
+    // Persist txHash, nonce, and BROADCAST_ATTEMPTED BEFORE calling submitter.broadcast.
+    const attemptedRecord = this.store.markBroadcastAttempted({
+      occurrenceKey: claim.occurrence.occurrenceKey,
+      txHash: signedTx.txHash,
+      nonce: signedTx.nonce,
+      nowMs: preSignNowMs,
+    });
+
+    let broadcastResult: BroadcastResult;
+    try {
+      broadcastResult = await this.submitter.broadcast({
+        txHash: attemptedRecord.txHash!,
+        nonce: attemptedRecord.nonce!,
+        signedPayload: signedTx.signedPayload,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Broadcast interrupted';
+      return {
+        status: 'BROADCAST_ATTEMPTED',
+        occurrence: attemptedRecord,
+        signed: true,
+        broadcast: true,
+        reconciled: false,
+        reason: `BROADCAST_INTERRUPTED: ${message}`,
+      };
+    }
+
+    return this.finalizeBroadcastResult(
+      attemptedRecord,
+      broadcastResult,
+      preSignNowMs
+    );
+  }
+
+  private checkModelAndPolicyGate(params: {
+    modelDecision: ModelDecisionInput;
+    evaluationInput: EvaluationInput;
+    route: RouteIdentity;
+    quoteTimestampMs: number;
+    maxQuoteAgeMs: number;
+    evidenceRevision: string;
+    expectedEvidenceRevision: string;
+    expiryMs: number;
+    budget: BudgetCheckInput;
+    nowMs: number;
+    skipBudgetCapacityCheck?: boolean;
+  }): RunnerResult | null {
+    if (params.modelDecision.recommendation === 'HOLD') {
+      return {
+        status: 'HELD',
+        occurrence: null,
+        signed: false,
+        broadcast: false,
+        reconciled: false,
+        reason: params.modelDecision.reason ?? 'MODEL_HOLD',
+      };
+    }
+
+    try {
+      validatePinnedRoute({
+        chainId: params.route.chainId,
+        routerAddress: params.route.routerAddress,
+        path: [params.route.inputToken, params.route.outputToken],
+      });
+    } catch (err) {
+      const reason =
+        err instanceof PreflightValidationError
+          ? `WRONG_ROUTE_${err.code}: ${err.message}`
+          : 'WRONG_ROUTE';
+      return {
+        status: 'POLICY_BLOCKED',
+        occurrence: null,
+        signed: false,
+        broadcast: false,
+        reconciled: false,
+        reason,
+      };
+    }
+
+    if (
+      params.route.environment !== 'testnet' ||
+      params.route.version.toLowerCase() !== 'v1' ||
+      params.route.operation !== 'swap' ||
+      !params.route.venue.toLowerCase().includes('saucerswap') ||
+      params.route.recipient.toLowerCase() !==
+        params.evaluationInput.route.recipient.toLowerCase()
+    ) {
+      return {
+        status: 'POLICY_BLOCKED',
+        occurrence: null,
+        signed: false,
+        broadcast: false,
+        reconciled: false,
+        reason: 'WRONG_ROUTE_SCOPE',
+      };
+    }
+
+    if (
+      params.quoteTimestampMs > params.nowMs ||
+      params.nowMs - params.quoteTimestampMs > params.maxQuoteAgeMs
+    ) {
+      return {
+        status: 'POLICY_BLOCKED',
+        occurrence: null,
+        signed: false,
+        broadcast: false,
+        reconciled: false,
+        reason: 'STALE_QUOTE',
+      };
+    }
+
+    if (params.evidenceRevision !== params.expectedEvidenceRevision) {
+      return {
+        status: 'POLICY_BLOCKED',
+        occurrence: null,
+        signed: false,
+        broadcast: false,
+        reconciled: false,
+        reason: `STALE_EVIDENCE_REVISION: got ${params.evidenceRevision}, expected ${params.expectedEvidenceRevision}`,
+      };
+    }
+
+    if (params.nowMs >= params.expiryMs) {
+      return {
+        status: 'EXPIRED',
+        occurrence: null,
+        signed: false,
+        broadcast: false,
+        reconciled: false,
+        reason: 'OCCURRENCE_EXPIRED',
+      };
+    }
+
+    const evalResult = evaluateAdvisoryState(params.evaluationInput);
+    if (evalResult.expired) {
+      return {
+        status: 'EXPIRED',
+        occurrence: null,
+        signed: false,
+        broadcast: false,
+        reconciled: false,
+        reason: evalResult.reasonCodes.join(', ') || 'EVALUATION_EXPIRED',
+      };
+    }
+    if (evalResult.privateOutcome === 'HOLD') {
+      return {
+        status: 'HELD',
+        occurrence: null,
+        signed: false,
+        broadcast: false,
+        reconciled: false,
+        reason: evalResult.reasonCodes.join(', ') || 'POLICY_HOLD',
+      };
+    }
+    if (evalResult.privateOutcome === 'REVIEW') {
+      return {
+        status: 'NEEDS_REVIEW',
+        occurrence: null,
+        signed: false,
+        broadcast: false,
+        reconciled: false,
+        reason: evalResult.reasonCodes.join(', ') || 'POLICY_REVIEW',
+      };
+    }
+
+    if (!params.skipBudgetCapacityCheck) {
+      const mandate = this.store.getMandate(params.budget.mandateId);
+      if (!mandate) {
+        return {
+          status: 'CLAIM_REJECTED',
+          occurrence: null,
+          signed: false,
+          broadcast: false,
+          reconciled: false,
+          reason: 'MANDATE_NOT_FOUND',
+        };
+      }
+      const amount = BigInt(params.budget.amountWeibars);
+      const reserved = BigInt(mandate.reservedWeibars);
+      const spent = BigInt(mandate.spentWeibars);
+      const maxBudget = BigInt(mandate.maxBudgetWeibars);
+      if (amount <= 0n || reserved + spent + amount > maxBudget) {
+        return {
+          status: 'CLAIM_REJECTED',
+          occurrence: null,
+          signed: false,
+          broadcast: false,
+          reconciled: false,
+          reason: 'INSUFFICIENT_BUDGET',
+        };
+      }
+    }
+
+    return null;
+  }
+
+  private finalizeBroadcastResult(
+    signedRecord: OccurrenceRecord,
+    broadcastResult: BroadcastResult,
+    nowMs: number
+  ): RunnerResult {
     if (
       broadcastResult.status === 'PENDING' ||
       broadcastResult.status === 'UNKNOWN'

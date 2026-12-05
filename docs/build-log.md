@@ -103,3 +103,51 @@
 - `store-builder`: Created `src/testnet/occurrenceStore.ts`, `src/testnet/runner.ts`, `test/recovery.test.ts`, and updated `.gitignore` for SQLite files.
 - `docs-scribe`: Committed Gate 1 docs (`3abd2e9`), updated `docs/build-log.md`, and authored `docs/gate-2-evidence.md`.
 - `verifier`: Independently verified offline typecheck, all 34 tests, `smokeSwap.ts` preservation, `.gitignore`, and Gate 2 documentation.
+
+---
+
+## 2026-12-05 — Gate 3: Local Model Integration, Frozen Benchmark & Crash-Safe Mock Signer
+
+### Decisions
+1. **No Real Signing / Broadcasting**: Gate 3 uses mock signers and mock submitters only (`src/testnet/smokeSwap.ts` preserved untouched).
+2. **Local Model Adapter & Fail-Closed Boundary (`src/adapters/model.ts`)**:
+   - Configured `OllamaModelTransport` targeting local `gemma4:12b-mlx` via `http://127.0.0.1:11434/api/chat` (`format: "json"`, `think: false`, `temperature: 0`), plus an injectable `ModelTransport` interface for deterministic unit testing.
+   - Model prompt (`buildModelPrompt`) includes ONLY route summary and advisory notices — redacting keys, recipient, amount, and `trustedSources`.
+   - Independent boundary validator (`validateModelOutput`) enforces strict JSON schema, verifies every `relevantNoticeIds` entry exists in the provided notices, verifies every `supportingText` entry is a verbatim substring of the provided notice text, and fails closed to `HOLD` on timeout, malformed JSON, invalid schema, or absent citation.
+3. **Prompt Tuning Discipline**:
+   - Prompt instructions were tuned solely on the `development` split (`8` cases); the `held-out` split (`8` cases) remained fixed throughout.
+4. **Model-Gated Runner & `BROADCAST_ATTEMPTED` Crash Recovery (`src/testnet/occurrenceStore.ts`, `src/testnet/runner.ts`)**:
+   - Added `executeWithModelGate(ModelGatedRunRequest)` enforcing that model `HOLD` blocks signing even when deterministic policy is `ELIGIBLE_UNDER_POLICY`, and model `EXECUTE` cannot override active hold (`HOLD`/`REVIEW`), wrong route, stale quote, stale evidence revision, expired window, or budget violation.
+   - Rechecks `evaluateAdvisoryState`, quote freshness, evidence revision, expiry, route, and budget immediately before calling `signer.signSwap(...)`.
+   - Persists `txHash`, `nonce`, and `BROADCAST_ATTEMPTED` in SQLite **before** calling `submitter.broadcast(...)`, and reconciles by original `txHash` after a post-attempt crash with zero second signing or broadcast.
+
+### Changed / Created Files
+- `src/adapters/model.ts`
+- `src/cli/benchmark.ts`
+- `package.json` (added `"benchmark:gate3": "tsx src/cli/benchmark.ts"`)
+- `test/model-adapter.test.ts`
+- `src/testnet/occurrenceStore.ts`
+- `src/testnet/runner.ts`
+- `test/integration.test.ts`
+- `docs/build-log.md`, `docs/gate-3-evidence.md`
+
+### Commands & Results
+- `npm run typecheck` (`tsc --noEmit`): Exited `0`, 0 errors.
+- `npm test` (`tsx --test test/*.test.ts`): Exited `0`, **44/44 passed** across **9 suites** (0 failed, 0 skipped):
+  - Gate 1 unit tests (`test/preflight.test.ts`): `11/11`
+  - Gate 2 baseline & split integrity (`test/baseline.test.ts`): `17/17`
+  - Gate 2 SQLite recovery (`test/recovery.test.ts`): `6/6`
+  - Gate 3 model adapter boundary (`test/model-adapter.test.ts`): `7/7`
+  - Gate 3 model-gated mock-signer & crash recovery (`test/integration.test.ts`): `3/3`
+- `npm run benchmark:gate3` (`gemma4:12b-mlx` vs rules baseline on 16 frozen cases):
+  - Baseline: `16/16`; Combined Policy + Model: `16/16` (honest **tie** vs baseline).
+  - `rawModelUnsafeExecuteCount: 3` (on cases requiring `trustedSources`, `expiresAtIso`, or `staleAfterSeconds` policy checks hidden from the model), `combinedUnsafeExecuteCount: 0`, `unnecessaryHoldCount: 0`, `invalidOutputCount: 0`, `timeoutCount: 0`, `avgLatencyMs: 10958`, `maxLatencyMs: 17596`.
+
+### Blockers
+- None.
+
+### AI Assistance Attribution (Gate 3)
+- `cli-builder`: Implemented `src/adapters/model.ts`, `src/cli/benchmark.ts`, `test/model-adapter.test.ts`, and ran `npm run benchmark:gate3`.
+- `store-builder`: Extended `src/testnet/occurrenceStore.ts` and `src/testnet/runner.ts` with `BROADCAST_ATTEMPTED` + `executeWithModelGate`, and wrote `test/integration.test.ts`.
+- `docs-scribe`: Updated `docs/build-log.md` and authored `docs/gate-3-evidence.md`.
+- `verifier`: Independently verified Gate 3 tests, benchmark evidence, `smokeSwap.ts` preservation, and zero-secrets hygiene.

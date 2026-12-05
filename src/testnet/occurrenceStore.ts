@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 export type SubmissionState =
   | 'CLAIMED'
   | 'SIGNED_NOT_SENT'
+  | 'BROADCAST_ATTEMPTED'
   | 'BROADCAST_PENDING'
   | 'CONFIRMED'
   | 'FAILED';
@@ -179,6 +180,7 @@ export class OccurrenceStore {
         state TEXT NOT NULL CHECK(state IN (
           'CLAIMED',
           'SIGNED_NOT_SENT',
+          'BROADCAST_ATTEMPTED',
           'BROADCAST_PENDING',
           'CONFIRMED',
           'FAILED'
@@ -269,7 +271,7 @@ export class OccurrenceStore {
     const rows = this.db
       .prepare(
         `SELECT * FROM occurrences
-         WHERE state IN ('CLAIMED', 'SIGNED_NOT_SENT', 'BROADCAST_PENDING')
+         WHERE state IN ('CLAIMED', 'SIGNED_NOT_SENT', 'BROADCAST_ATTEMPTED', 'BROADCAST_PENDING')
          ORDER BY created_at_ms ASC`
       )
       .all() as unknown as RawOccurrenceRow[];
@@ -407,6 +409,46 @@ export class OccurrenceStore {
     });
   }
 
+  markBroadcastAttempted(params: {
+    occurrenceKey: string;
+    txHash: string;
+    nonce: number;
+    nowMs?: number;
+  }): OccurrenceRecord {
+    const nowMs = params.nowMs ?? Date.now();
+    assertValidTxHash(params.txHash);
+    if (!Number.isInteger(params.nonce) || params.nonce < 0) {
+      throw new Error(`Invalid nonce: ${params.nonce}`);
+    }
+
+    return this.withImmediateTx(() => {
+      const row = this.db
+        .prepare('SELECT * FROM occurrences WHERE occurrence_key = ?')
+        .get(params.occurrenceKey) as unknown as RawOccurrenceRow | undefined;
+      if (!row) {
+        throw new Error(`Occurrence not found: ${params.occurrenceKey}`);
+      }
+      if (row.state !== 'CLAIMED' && row.state !== 'SIGNED_NOT_SENT') {
+        throw new Error(
+          `Cannot transition ${params.occurrenceKey} to BROADCAST_ATTEMPTED from state ${row.state}`
+        );
+      }
+
+      this.db
+        .prepare(
+          `UPDATE occurrences
+           SET state = 'BROADCAST_ATTEMPTED', tx_hash = ?, nonce = ?, updated_at_ms = ?
+           WHERE occurrence_key = ?`
+        )
+        .run(params.txHash, params.nonce, nowMs, params.occurrenceKey);
+
+      const updated = this.db
+        .prepare('SELECT * FROM occurrences WHERE occurrence_key = ?')
+        .get(params.occurrenceKey) as unknown as RawOccurrenceRow;
+      return mapOccurrenceRow(updated);
+    });
+  }
+
   markBroadcastPending(params: {
     occurrenceKey: string;
     nowMs?: number;
@@ -416,11 +458,15 @@ export class OccurrenceStore {
     return this.withImmediateTx(() => {
       const row = this.db
         .prepare('SELECT * FROM occurrences WHERE occurrence_key = ?')
-        .get(params.occurrenceKey) as RawOccurrenceRow | undefined;
+        .get(params.occurrenceKey) as unknown as RawOccurrenceRow | undefined;
       if (!row) {
         throw new Error(`Occurrence not found: ${params.occurrenceKey}`);
       }
-      if (row.state !== 'SIGNED_NOT_SENT' && row.state !== 'BROADCAST_PENDING') {
+      if (
+        row.state !== 'SIGNED_NOT_SENT' &&
+        row.state !== 'BROADCAST_ATTEMPTED' &&
+        row.state !== 'BROADCAST_PENDING'
+      ) {
         throw new Error(
           `Cannot transition ${params.occurrenceKey} to BROADCAST_PENDING from state ${row.state}`
         );
@@ -476,6 +522,7 @@ export class OccurrenceStore {
       }
       if (
         row.state !== 'SIGNED_NOT_SENT' &&
+        row.state !== 'BROADCAST_ATTEMPTED' &&
         row.state !== 'BROADCAST_PENDING'
       ) {
         throw new Error(
