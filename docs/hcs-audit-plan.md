@@ -138,4 +138,12 @@
   - **Command**: `npm run hcs-audit -- --publish --confirm-hcs-publish --fee-ceiling-hbar 0.5`
   - **Error**: Sandbox proxy blocked raw Hedera consensus gRPC port `50211` (`Failed to connect to <node-ip>:50211 through proxy 127.0.0.1:58261 with status 400`, `GrpcServiceError: Status: DEADLINE_EXCEEDED, Code: 4`).
   - **Restart-Safe Outcome**: `.hcs-audit.sqlite` recorded `txId: "0.0.11745810@1796509080.117761114"`, `state: "UNCERTAIN"`, and returned `status: "RECONCILIATION_REQUIRED"` (zero topic created, zero messages submitted, zero HBAR spent). Mirror Node `GET /api/v1/transactions/0.0.11745810-1796509080-117761114` returned `HTTP/2 404` (never reached consensus).
-  - **Next Step**: Can be run from an unproxied local terminal outside the sandbox (`npm run hcs-audit -- --publish --confirm-hcs-publish --fee-ceiling-hbar 0.5`) after clearing the un-broadcast `.hcs-audit.sqlite` row or letting `0.0.11745810@1796509080.117761114` expire.
+  - The original attempt was preserved in `hcs_topic_recovery_history` after checking that its validity window had passed, the consensus receipt was unavailable, and Mirror Node showed no record while indexing later transactions.
+
+## 6. Codex Retry and Testnet Fee Estimate (2026-12-06)
+
+- Codex reached the Testnet consensus nodes and ran the one-shot publisher with its existing caps. Mirror Node recorded `INSUFFICIENT_TX_FEE` for `0.0.11745810-1796509400-600847255` with a maximum fee of **0.25 test HBAR** and a charged fee of **0.00214653 test HBAR**. No topic ID was allocated and no messages were submitted. The publisher retained the transaction ID in the audit database for reconciliation.
+- A read-only Mirror Node estimate for the same topic structure and message sizes returned approximately **0.42930738**, **0.01290326**, and **0.01399800 test HBAR** at the observed Testnet exchange rate. The original estimate in the preview understated the topic-create fee.
+- A future retry would need approval to revise the per-transaction caps. Proposed maximums of **0.46 test HBAR for creation** and **0.018 test HBAR per message** leave the maximum cumulative charge, including the failed attempt, at **0.49814653 test HBAR**. Recheck the live estimate before submitting and archive the failed receipt. Preserve the audit database and existing swap receipt.
+
+[Rejected Testnet transaction](https://hashscan.io/testnet/transaction/0.0.11745810-1796509400-600847255) · [Hedera fee estimation documentation](https://hedera.com/blog/hip-1261-a-developer-guide-to-simple-fees/)
