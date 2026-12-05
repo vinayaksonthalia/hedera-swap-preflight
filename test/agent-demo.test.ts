@@ -403,4 +403,153 @@ describe('Gate 4 agent-demo quote binding & mock safety tests', () => {
       /Missing signedPayload/
     );
   });
+
+  it('reconciles original txHash across CLI restarts on the same SQLite DB with zero extra sign/broadcast calls', async () => {
+    const { runAgentDemoCli } = await import('../src/cli/agentDemo.js');
+
+    const mockTransport: ModelTransport = {
+      async complete(_sys, userPrompt) {
+        if (userPrompt.includes('demo-replay-inc-1-rev3')) {
+          return JSON.stringify({
+            recommendation: 'EXECUTE',
+            relevantNoticeIds: ['demo-replay-inc-1-rev3'],
+            affectedRoute: 'SaucerSwap V1 Testnet WHBAR -> SAUCE',
+            incidentStatus: 'Resolved',
+            clearedScope:
+              'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+            supportingText: [
+              'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+            ],
+          });
+        }
+        return JSON.stringify({
+          recommendation: 'HOLD',
+          relevantNoticeIds: ['demo-replay-inc-1-rev1', 'demo-replay-inc-1-rev2'],
+          affectedRoute: 'SaucerSwap V1 Testnet WHBAR -> SAUCE',
+          incidentStatus: 'Partial clearance',
+          clearedScope: 'SaucerSwap V2 only',
+          supportingText: [
+            'V1 swap routing on 0.0.19264 remains under investigation.',
+          ],
+        });
+      },
+    };
+
+    const mockAccountStatus = {
+      configured: true,
+      queryInput: '0.0.11745810',
+      accountId: '0.0.11745810',
+      evmAddress: '0xa2aa7789bcd1d1bc1c401294f42d5bee58d2c113' as const,
+      hbarBalanceTinybars: '825510698',
+      hbarBalanceFormatted: '8.25510698',
+      sauceAssociated: true,
+      sauceBalanceUnits: '5576996',
+      sauceBalanceFormatted: '5.576996',
+      error: null,
+    };
+
+    const mockQuote = {
+      chainId: 296,
+      routerAddress: '0x0000000000000000000000000000000000004b40' as const,
+      path: [
+        '0x0000000000000000000000000000000000003ad2',
+        '0x0000000000000000000000000000000000120f46',
+      ] as const,
+      tinybarsIn: 10000000n,
+      expectedSauceOut: 5531382n,
+    };
+
+    const mockSimulation = {
+      attempted: true,
+      supported: true,
+      succeeded: true,
+      simulatedAmounts: ['10000000', '5531382'],
+      estimatedGas: '154699',
+      gasPriceWei: '2010000000000',
+      estimatedFeeWeibars: '310944990000000000',
+      estimatedFeeHbar: '0.310944990000000000',
+      reason: 'ok',
+    };
+
+    let run1SignCalls = 0;
+    let run1BroadcastCalls = 0;
+    const run1Result = await runAgentDemoCli({
+      argv: ['--execute', '--confirm-agent-demo', '--fee-ceiling-hbar', '2.5'],
+      dbPath,
+      occurrenceKey: 'cli-restart-stable-occ-01',
+      nowMs: BASE_NOW_MS,
+      modelTransport: mockTransport,
+      beforeAccountStatus: mockAccountStatus,
+      liveQuote: mockQuote,
+      liveSimulation: mockSimulation,
+      signer: {
+        async signSwap() {
+          run1SignCalls += 1;
+          return { txHash: TX_HASH_1, nonce: 1 };
+        },
+      },
+      submitter: {
+        async broadcast() {
+          run1BroadcastCalls += 1;
+          return { status: 'UNKNOWN' };
+        },
+        async reconcile() {
+          return { status: 'PENDING' };
+        },
+      },
+    });
+
+    assert.equal(run1Result.status, 'BROADCAST_PENDING');
+    assert.equal(run1SignCalls, 1);
+    assert.equal(run1BroadcastCalls, 1);
+
+    // Second invocation (simulating CLI restart with fresh in-memory state on the same SQLite DB)
+    let run2SignCalls = 0;
+    let run2BroadcastCalls = 0;
+    let observedBeforeSauceInReconcile: string | undefined;
+
+    const run2Result = await runAgentDemoCli({
+      argv: ['--execute', '--confirm-agent-demo', '--fee-ceiling-hbar', '2.5'],
+      dbPath,
+      occurrenceKey: 'cli-restart-stable-occ-01',
+      nowMs: BASE_NOW_MS + 5000,
+      modelTransport: mockTransport,
+      signer: {
+        async signSwap() {
+          run2SignCalls += 1;
+          throw new Error('Must never sign on restart recovery');
+        },
+      },
+      submitter: {
+        async broadcast() {
+          run2BroadcastCalls += 1;
+          throw new Error('Must never broadcast on restart recovery');
+        },
+        async reconcile(txHash, expectedBeforeSauceUnits) {
+          assert.equal(txHash, TX_HASH_1);
+          observedBeforeSauceInReconcile = expectedBeforeSauceUnits;
+          return { status: 'CONFIRMED', sauceDeltaUnits: '5531382' };
+        },
+      },
+    });
+
+    assert.equal(run2Result.status, 'CONFIRMED');
+    assert.equal(run2Result.reconciled, true);
+    assert.equal(run2Result.txHash, TX_HASH_1);
+    assert.equal(observedBeforeSauceInReconcile, '5576996');
+    assert.equal(run2Result.actualSauceDeltaUnits, '5531382');
+    assert.equal(run2SignCalls, 0);
+    assert.equal(run2BroadcastCalls, 0);
+
+    // Third invocation -> ALREADY_CONFIRMED immediately with zero sign/broadcast calls
+    const run3Result = await runAgentDemoCli({
+      argv: ['--execute', '--confirm-agent-demo', '--fee-ceiling-hbar', '2.5'],
+      dbPath,
+      occurrenceKey: 'cli-restart-stable-occ-01',
+      nowMs: BASE_NOW_MS + 10000,
+    });
+    assert.equal(run3Result.status, 'ALREADY_CONFIRMED');
+    assert.equal(run3Result.signingCalls, 0);
+    assert.equal(run3Result.broadcastCalls, 0);
+  });
 });

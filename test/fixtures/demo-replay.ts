@@ -22,8 +22,8 @@ export const DEMO_PINNED_ROUTE: RouteIdentity = {
   version: 'v1',
   operation: 'swap',
   routerAddress: SAUCERSWAP_V1_ROUTER.evmAddress,
-  inputToken: WHBAR_TOKEN.symbol,
-  outputToken: SAUCE_TOKEN.symbol,
+  inputToken: WHBAR_TOKEN.evmAddress,
+  outputToken: SAUCE_TOKEN.evmAddress,
   recipient: DEMO_RECIPIENT_ACCOUNT_ID,
 };
 
