@@ -276,3 +276,23 @@
 - `npm test` (offline): **59/59 passed** across **12 suites** (0 failed, 0 skipped).
 - `npm run check-advisory -- --text "SaucerSwap V2 swaps restored; V1 swaps still under investigation."`: Exited `0`, `inputLabel: "USER_PROVIDED_UNTRUSTED"`, `modelRecommendation: "HOLD"`, `modelValid: true`, `policyOutcome: { publicResult: "NEEDS_REVIEW", privateOutcome: "REVIEW", reasons: ["UNTRUSTED_SOURCE"] }`, `combinedOutcome: "REVIEW"`, `signerInvoked: false`, `privateKeyLoaded: false`, `occurrenceDbOpened: false`.
 - `npm run eval:advisories` (live Groq `openai/gpt-oss-20b`, `1500ms` pacing, `rateLimitCount: 0`): `6/6` rules baseline vs `6/6` combined (`tieWithRulesBaseline: true`), with verbatim `supportingCitations` surfaced for human reviewers.
+
+---
+
+## 2026-12-06 — Wallet-Free Advisory Workbench (`src/web/`)
+
+### Changed / Created Files
+- `package.json`: Added `"workbench": "NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem tsx src/web/server.ts"`.
+- `src/web/server.ts`: `node:http` server on `127.0.0.1:4173` (`GET /`, `GET /api/workbench-info`, `POST /api/check` with `text`, `title`, `exampleId`, `simulateFailure`), exporting `createWorkbenchServer`. Keeps `GROQ_API_KEY` on server; zero imports of `liveAdapter.ts`, `smokeSwap.ts`, `occurrenceStore.ts`, or `runner.ts`; never loads `HEDERA_TESTNET_PRIVATE_KEY` or opens `.agent-demo.sqlite`.
+- `src/web/index.html`: Responsive UI verified at desktop (`1280x800`) and mobile (`390x844`, zero horizontal overflow).
+- `test/workbench.test.ts`: 2 offline tests (`GET /`, `GET /api/workbench-info`, `POST /api/check` for `USER_PROVIDED_UNTRUSTED`, `DEMO_ADAPTED_REPLAY`, and `simulateFailure` fail-closed `HOLD`).
+
+### Commands & Verified Checks
+- `npm run build` (`tsc`): Exited `0`.
+- `npm run typecheck` (`tsc --noEmit`): Exited `0`.
+- `npm test` (offline): **61/61 passed** across **13 suites** (0 failed, 0 skipped).
+- Browser checks (`1280x800` desktop & `390x844` mobile, zero horizontal overflow):
+  - Pasted untrusted advisory -> `USER_PROVIDED_UNTRUSTED`, Groq `HOLD` + policy `NEEDS_REVIEW / REVIEW / UNTRUSTED_SOURCE` + verbatim citation.
+  - `DEMO_ADAPTED_REPLAY` Step 2 example -> Groq `EXECUTE` + verbatim citation + `ELIGIBLE_UNDER_POLICY`.
+  - Simulated Groq failure (`GROQ_RATE_LIMIT` HTTP 429) -> Retry banner & `Retry Evaluation` button, fail-closed to `HOLD`.
+  - Verified Gate 4 Execution Panel -> HashScan link (`0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb`), `0.1 HBAR -> +5.554399 SAUCE`, `0.26327661 HBAR` fee, and `ALREADY_CONFIRMED` duplicate check.

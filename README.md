@@ -40,7 +40,8 @@ The agent pairs **Groq (`openai/gpt-oss-20b`)** for structured advisory prose in
 | Command | Mode | Description |
 | --- | --- | --- |
 | `npm run typecheck` | Offline | Runs `tsc --noEmit` across the project. |
-| `npm test` | Offline | Runs all **59 unit, baseline, recovery, adapter, user-advisory, and integration tests** across **12 suites** (uses mocks; zero chain writes or API calls). |
+| `npm test` | Offline | Runs all **61 unit, baseline, recovery, adapter, user-advisory, workbench, and integration tests** across **13 suites** (uses mocks; zero chain writes or API calls). |
+| `npm run workbench` | Live Groq (`GROQ_API_KEY` server-only) | Starts the **Wallet-Free Advisory Workbench** at `http://127.0.0.1:4173` (`src/web/server.ts`). Zero Hedera private keys, signer calls, or `.agent-demo.sqlite` access. |
 | `npm run check-advisory -- --text "<notice>"` | Live Groq (`GROQ_API_KEY` only) | Read-only user-advisory check (`--text`, `--title`, `--file`, `--json`). Labels input `USER_PROVIDED_UNTRUSTED`; never loads private keys, signer, or `.agent-demo.sqlite`. |
 | `npm run eval:advisories` | Live Groq (`GROQ_API_KEY` only) | Evaluates 6 separately labeled advisories (`3 PUBLIC_HISTORICAL_MAINNET_ADAPTED_TO_ROUTE` + `3 USER_PROVIDED_UNTRUSTED`) comparing rules alone, raw Groq, and combined outcome. |
 | `npm run preflight` | Read-only | Queries live Hedera Testnet quote (`getAmountsOut`), `simulateContract`, gas/fee estimate, and Mirror Node account status. |
@@ -77,6 +78,14 @@ npm run check-advisory -- --text "SaucerSwap V2 swaps restored; V1 swaps still u
 ```
 - **Provenance & Trust Isolation**: Inputs are strictly labeled **`USER_PROVIDED_UNTRUSTED`** (distinct from `DEMO_ADAPTED_REPLAY` and `PUBLIC_HISTORICAL_MAINNET_ADAPTED_TO_ROUTE`). Any `source`, `sourceId`, or `trustedSources` fields in `--file` JSON are stripped so user input can never grant itself source trust or signing authority.
 - **Explicit Guarantees & Limitations**: Outputs `signerInvoked: false`, `privateKeyLoaded: false`, `occurrenceDbOpened: false`. Because user-pasted text is untrusted by policy, even a prose-only clearance from a user cannot auto-execute (`NEEDS_REVIEW` / `REVIEW` or `HOLD`); verbatim `supportingCitations` are surfaced for human review alongside deterministic policy enforcement.
+
+### 4. Wallet-Free Advisory Workbench (`npm run workbench`)
+Start the local read-only web UI on `http://127.0.0.1:4173` (keeps `GROQ_API_KEY` on the server; zero Hedera private keys, signer calls, or `.agent-demo.sqlite` access):
+```bash
+npm run workbench
+```
+- **Interactive Evaluation**: Test pasted advisories (`USER_PROVIDED_UNTRUSTED` -> Groq `HOLD` + policy `NEEDS_REVIEW / REVIEW / UNTRUSTED_SOURCE` + verbatim citation), labeled examples (`DEMO_ADAPTED_REPLAY` Step 1/Step 2, `PUBLIC_HISTORICAL_MAINNET_ADAPTED_TO_ROUTE`), and simulated Groq failures (`GROQ_RATE_LIMIT` HTTP 429 -> fail-closed `HOLD` with Retry banner & `Retry Evaluation` button).
+- **Verified Gate 4 Execution Panel**: Displays the pinned SaucerSwap V1 Testnet route, HashScan receipt link (`0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb`), `0.1 HBAR -> +5.554399 SAUCE`, `0.26327661 HBAR` fee, and `ALREADY_CONFIRMED` duplicate check. Verified responsive at desktop (`1280x800`) and mobile (`390x844`, zero horizontal overflow).
 
 ---
 

@@ -26,7 +26,8 @@
 
 - **`npm run build`** (`tsc`): Exited `0`.
 - **`npm run typecheck`** (`tsc --noEmit`): Exited `0` (0 errors).
-- **`npm test`** (`tsx --test test/*.test.ts`, 100% offline): Exited `0` — **59/59 passed** across **12 suites** (0 failed, 0 skipped):
+- **`npm test`** (`tsx --test test/*.test.ts`, 100% offline): Exited `0` — **61/61 passed** across **13 suites** (0 failed, 0 skipped):
+  - `Wallet-Free Advisory Workbench (offline tests)`: `2/2` (`GET /` HTML, `GET /api/workbench-info`, `POST /api/check` for `USER_PROVIDED_UNTRUSTED`, `DEMO_ADAPTED_REPLAY`, and `simulateFailure` fail-closed `HOLD`)
   - `Stage 2 Read-Only User-Advisory CLI (checkAdvisory)`: `3/3` (`--text` with `USER_PROVIDED_UNTRUSTED` label & zero signer/key/DB access, `--file` JSON stripping spoofed `source`/`trustedSources`, missing `GROQ_API_KEY` & HTTP 429 fail-closed `HOLD`)
   - `Gate 4 agent-demo quote binding & mock safety tests`: `8/8` (changed-quote `MIN_OUT_MISMATCH` rejection, duplicate prevention, model failure `HOLD`, partial/matching replay, `LiveHederaSwapSigner`/`LiveHederaSwapSubmitter` checks, CLI-restart SQLite reconciliation, Step 1 HTTP 429 / invalid-output blocking both `--dry-run` and `--execute` with `status: "BLOCKED"` and zero sign/broadcast calls, and `aborts before signing with zero sign/broadcast calls when advancing clock makes quote stale before sign`)
   - `GroqModelTransport (offline mock tests)`: `4/4`
@@ -125,3 +126,14 @@ Executed with live Groq `openai/gpt-oss-20b` (`1500ms` pacing, `rateLimitCount: 
 | `eval-06-user-ambiguous-notice` | `USER_PROVIDED_UNTRUSTED` | `REVIEW` | `HOLD` | `REVIEW` | `811` |
 
 - **Citation Value for Human Reviewers**: While combined accuracy ties the deterministic rules baseline (`6/6` vs `6/6`), `check-advisory` and `eval:advisories` surface exact verbatim `supportingCitations` from the notice text so human reviewers can immediately see why Groq judged a notice as `HOLD` or `EXECUTE` alongside deterministic source-trust enforcement.
+
+---
+
+## 8. Wallet-Free Advisory Workbench (`npm run workbench`)
+
+- **Launch Command**: `npm run workbench` (`src/web/server.ts`, `http://127.0.0.1:4173`; keeps `GROQ_API_KEY` on server; zero Hedera private keys, signer calls, or `.agent-demo.sqlite` access).
+- **Verified Browser Checks** (`1280x800` desktop and `390x844` mobile, zero horizontal overflow):
+  - **Pasted Untrusted Advisory**: `USER_PROVIDED_UNTRUSTED` -> Groq `HOLD` + policy `NEEDS_REVIEW / REVIEW / UNTRUSTED_SOURCE` + verbatim citation.
+  - **Labeled `DEMO_ADAPTED_REPLAY` Step 2 Example**: Groq `EXECUTE` + verbatim citation + `ELIGIBLE_UNDER_POLICY`.
+  - **Simulated Groq Failure (`GROQ_RATE_LIMIT` HTTP 429)**: Renders Retry banner & `Retry Evaluation` button, failing closed to `HOLD`.
+  - **Verified Gate 4 Execution Panel**: Displays HashScan link (`https://hashscan.io/testnet/transaction/0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb`), `0.1 HBAR -> +5.554399 SAUCE`, `0.26327661 HBAR` fee, and `ALREADY_CONFIRMED` duplicate check.
