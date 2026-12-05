@@ -40,7 +40,9 @@ The agent pairs **Groq (`openai/gpt-oss-20b`)** for structured advisory prose in
 | Command | Mode | Description |
 | --- | --- | --- |
 | `npm run typecheck` | Offline | Runs `tsc --noEmit` across the project. |
-| `npm test` | Offline | Runs all **56 unit, baseline, recovery, adapter, and integration tests** across **11 suites** (uses mocks; zero chain writes or API calls). |
+| `npm test` | Offline | Runs all **59 unit, baseline, recovery, adapter, user-advisory, and integration tests** across **12 suites** (uses mocks; zero chain writes or API calls). |
+| `npm run check-advisory -- --text "<notice>"` | Live Groq (`GROQ_API_KEY` only) | Read-only user-advisory check (`--text`, `--title`, `--file`, `--json`). Labels input `USER_PROVIDED_UNTRUSTED`; never loads private keys, signer, or `.agent-demo.sqlite`. |
+| `npm run eval:advisories` | Live Groq (`GROQ_API_KEY` only) | Evaluates 6 separately labeled advisories (`3 PUBLIC_HISTORICAL_MAINNET_ADAPTED_TO_ROUTE` + `3 USER_PROVIDED_UNTRUSTED`) comparing rules alone, raw Groq, and combined outcome. |
 | `npm run preflight` | Read-only | Queries live Hedera Testnet quote (`getAmountsOut`), `simulateContract`, gas/fee estimate, and Mirror Node account status. |
 | `NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem npm run benchmark:gate3` | Live Groq (no chain writes) | Benchmarks deterministic baseline vs `openai/gpt-oss-20b` on all 16 frozen advisory cases (`8 development`, `8 held-out`). |
 | `npm run agent-demo -- --dry-run` | Live Groq + Read-only Testnet | Runs the 2-step `DEMO_ADAPTED_REPLAY` sequence + live Testnet quote/simulation and prints `READY_FOR_APPROVAL` (zero signing/broadcast). |
@@ -67,6 +69,14 @@ The agent pairs **Groq (`openai/gpt-oss-20b`)** for structured advisory prose in
 - **Duplicate Re-Trigger**: Re-running the exact `--execute` command immediately returns **`ALREADY_CONFIRMED`** with **`signingCalls: 0`** and **`broadcastCalls: 0`**.
 
 > **Note on Gate 1 Manual Smoke Test**: An earlier standalone Gate 1 manual smoke test (without the Gate 4 model-gated runner) was executed on Testnet at `0x41efe2a62125c2a2ea6ce25d73eef3c11c1dbab8e6ce9462b25326b12dc60121` (`nonce: 0`, `1.64489302 HBAR` fee, `+5.576996 SAUCE`; see [docs/gate-1-evidence.md](docs/gate-1-evidence.md)).
+
+### 3. Read-Only User-Advisory Workflow (`npm run check-advisory`)
+For arbitrary user-supplied incident notices, `npm run check-advisory` runs **with `GROQ_API_KEY` alone** (no `HEDERA_TESTNET_PRIVATE_KEY` required or loaded):
+```bash
+npm run check-advisory -- --text "SaucerSwap V2 swaps restored; V1 swaps still under investigation."
+```
+- **Provenance & Trust Isolation**: Inputs are strictly labeled **`USER_PROVIDED_UNTRUSTED`** (distinct from `DEMO_ADAPTED_REPLAY` and `PUBLIC_HISTORICAL_MAINNET_ADAPTED_TO_ROUTE`). Any `source`, `sourceId`, or `trustedSources` fields in `--file` JSON are stripped so user input can never grant itself source trust or signing authority.
+- **Explicit Guarantees & Limitations**: Outputs `signerInvoked: false`, `privateKeyLoaded: false`, `occurrenceDbOpened: false`. Because user-pasted text is untrusted by policy, even a prose-only clearance from a user cannot auto-execute (`NEEDS_REVIEW` / `REVIEW` or `HOLD`); verbatim `supportingCitations` are surfaced for human review alongside deterministic policy enforcement.
 
 ---
 

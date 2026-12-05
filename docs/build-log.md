@@ -259,3 +259,20 @@
   - `OccurrenceRunner` / `ModelGatedRunRequest` / `runAgentDemoCli` accept `clock?: () => number`, and `executeWithModelGate` evaluates `preSignNowMs = latest?.nowMs ?? activeClock()` immediately before `signer.signSwap(...)` against `maxQuoteAgeMs`, `preSignExpiryMs`, and `quoteBinding`.
   - Added regression test `aborts before signing with zero sign/broadcast calls when advancing clock makes quote stale before sign` (`8/8` passing in `test/agent-demo.test.ts`).
 - **Checks**: `npm run build` (`tsc`) exited `0`, `npm run typecheck` exited `0`, and `npm test` (offline) passed **56/56** across **11 suites**.
+
+---
+
+## 2026-12-06 — Stage 2: Read-Only User-Advisory CLI & 6-Case Advisory Evaluation
+
+### Changed / Created Files
+- `package.json`: Added `"check-advisory"` and `"eval:advisories"` scripts.
+- `src/cli/checkAdvisory.ts`: Read-only CLI (`--text`, `--title`, `--file`, `--json`) using ONLY `GroqModelTransport` (`GROQ_API_KEY` alone), `validateModelOutput`, `evaluateAdvisoryState`, and the pinned Testnet V1 route. Labels inputs `USER_PROVIDED_UNTRUSTED`, strips spoofed `source`/`sourceId`/`trustedSources` from JSON, and outputs `signerInvoked: false`, `privateKeyLoaded: false`, `occurrenceDbOpened: false`.
+- `test/fixtures/user-advisory-eval.ts` & `src/cli/evalAdvisories.ts`: 6 separately labeled evaluation cases (`3 PUBLIC_HISTORICAL_MAINNET_ADAPTED_TO_ROUTE` from `SaucerStatus/32`, `SaucerStatus/33`, `status.hedera.com` `khjx7f06ggp1.json` + `3 USER_PROVIDED_UNTRUSTED` including `SaucerStatus/23` V2-only pattern, spoofed-source fake clearance, and ambiguous notice).
+- `test/check-advisory.test.ts`: 3 offline tests (`--text`, `--file` spoofed-source stripping, missing `GROQ_API_KEY` & HTTP 429 fail-closed `HOLD`).
+
+### Commands & Results
+- `npm run build` (`tsc`): Exited `0`.
+- `npm run typecheck` (`tsc --noEmit`): Exited `0`.
+- `npm test` (offline): **59/59 passed** across **12 suites** (0 failed, 0 skipped).
+- `npm run check-advisory -- --text "SaucerSwap V2 swaps restored; V1 swaps still under investigation."`: Exited `0`, `inputLabel: "USER_PROVIDED_UNTRUSTED"`, `modelRecommendation: "HOLD"`, `modelValid: true`, `policyOutcome: { publicResult: "NEEDS_REVIEW", privateOutcome: "REVIEW", reasons: ["UNTRUSTED_SOURCE"] }`, `combinedOutcome: "REVIEW"`, `signerInvoked: false`, `privateKeyLoaded: false`, `occurrenceDbOpened: false`.
+- `npm run eval:advisories` (live Groq `openai/gpt-oss-20b`, `1500ms` pacing, `rateLimitCount: 0`): `6/6` rules baseline vs `6/6` combined (`tieWithRulesBaseline: true`), with verbatim `supportingCitations` surfaced for human reviewers.
