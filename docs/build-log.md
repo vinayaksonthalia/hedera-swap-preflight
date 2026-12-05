@@ -151,3 +151,44 @@
 - `store-builder`: Extended `src/testnet/occurrenceStore.ts` and `src/testnet/runner.ts` with `BROADCAST_ATTEMPTED` + `executeWithModelGate`, and wrote `test/integration.test.ts`.
 - `docs-scribe`: Updated `docs/build-log.md` and authored `docs/gate-3-evidence.md`.
 - `verifier`: Independently verified Gate 3 tests, benchmark evidence, `smokeSwap.ts` preservation, and zero-secrets hygiene.
+
+---
+
+## 2026-12-05 — Gate 4 Prep: Quote-Bound Runner, Demo Replay & Dry-Run CLI
+
+### Decisions
+1. **Strict Dry-Run & Pause-for-Approval**: Gate 4 Prep executes zero real signing or broadcasting (`signingCalls: 0`, `broadcastCalls: 0`). `src/testnet/smokeSwap.ts` and `docs/gate-1-evidence.md` are preserved untouched.
+2. **Pre-Sign Quote-to-Transaction Binding (`src/testnet/runner.ts`)**:
+   - Added `QuoteBoundSwapParams` (`quoteBinding`) on `ModelGatedRunRequest` and `getLatestPreSignState` so `executeWithModelGate` re-derives `expectedMinOut = calculateMinOut(freshExpectedOutUnits, slippageBps)` immediately before signing.
+   - Rejects `QUOTE_CHANGED: MIN_OUT_MISMATCH` with zero signing calls if `preparedMinOutUnits` or `budget.minOutUnits` differs from `expectedMinOut` (so a changed quote can never be signed with an old `minOut`).
+   - Pins `amountWeibars` (`0.1 HBAR` = `100000000000000000` weibars), `recipient` (`0.0.11745810`), `chainId` (`296`), `router` (`0.0.19264`), `pair` (`WHBAR -> SAUCE`), and `expiryMs` independently of model output, and enforces `estimatedFeeWei <= feeCeilingWei`.
+3. **Labeled Replay Fixtures (`test/fixtures/demo-replay.ts`)**:
+   - Explicitly labeled provenance as `DEMO_ADAPTED_REPLAY` with a disclaimer that SaucerSwap did not issue a Testnet notice.
+   - Step 1 (Partial V2-only clearance): `HOLD` by both deterministic policy and `gemma4:12b-mlx`.
+   - Step 2 (Explicit matching V1 clearance): `ELIGIBLE_UNDER_POLICY` by deterministic policy and `EXECUTE` by `gemma4:12b-mlx`.
+4. **Separate Agent-Demo CLI (`src/cli/agentDemo.ts`)**:
+   - Wired `"agent-demo": "NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem tsx src/cli/agentDemo.ts"` in `package.json`.
+   - Uses a separate SQLite DB (`.agent-demo.sqlite`, ignored by `.gitignore`) and defaults to `--dry-run` (reserving `--execute --confirm-agent-demo --fee-ceiling-hbar <cap>` for explicit user approval).
+   - Keeps replay evidence separate from the live Testnet quote and any eventual receipt.
+
+### Changed / Created Files
+- `src/testnet/runner.ts`
+- `test/agent-demo.test.ts`
+- `test/fixtures/demo-replay.ts`
+- `src/cli/agentDemo.ts`
+- `package.json` (`agent-demo` script)
+- `docs/build-log.md`, `docs/gate-4-evidence.md`
+
+### Commands & Results
+- `npm run typecheck` (`tsc --noEmit`): Exited `0`, 0 errors.
+- `npm test` (`tsx --test test/*.test.ts`): Exited `0`, **48/48 passed** across **10 suites** (including `4/4` in `Gate 4 agent-demo quote binding & mock safety tests`).
+- `npm run agent-demo -- --dry-run`: Exited `0`, `status: "READY_FOR_APPROVAL"`, `signingCalls: 0`, `broadcastCalls: 0`.
+
+### Status / Next Step
+- **Paused for Explicit User Approval**: Dry-run is `READY_FOR_APPROVAL`. No chain write will run unless the user explicitly approves `--execute --confirm-agent-demo --fee-ceiling-hbar <cap>`.
+
+### AI Assistance Attribution (Gate 4 Prep)
+- `store-builder`: Implemented `QuoteBoundSwapParams` in `src/testnet/runner.ts` and `test/agent-demo.test.ts` (4/4 passing).
+- `cli-builder`: Implemented `test/fixtures/demo-replay.ts`, `src/cli/agentDemo.ts`, `package.json` `agent-demo` script, and ran `--dry-run`.
+- `docs-scribe`: Updated `docs/build-log.md` and authored `docs/gate-4-evidence.md`.
+- `verifier`: Independently verified tests, `--dry-run` output, file preservation, and zero-secrets hygiene.

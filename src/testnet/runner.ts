@@ -1,5 +1,9 @@
+import {
+  FIXED_SMOKE_INPUT_HBAR,
+} from '../preflight/constants.js';
 import { evaluateAdvisoryState } from '../preflight/evaluator.js';
 import type { EvaluationInput, RouteIdentity } from '../preflight/types.js';
+import { calculateMinOut, convertHbarAmount } from '../preflight/units.js';
 import {
   PreflightValidationError,
   validatePinnedRoute,
@@ -82,6 +86,16 @@ export interface BudgetCheckInput {
   minOutUnits: string;
 }
 
+export interface QuoteBoundSwapParams {
+  freshExpectedOutUnits: string;
+  slippageBps: number;
+  preparedMinOutUnits: string;
+  pinnedAmountWeibars: string;
+  pinnedRecipient: string;
+  estimatedFeeWei: string;
+  feeCeilingWei: string;
+}
+
 export interface ModelGatedRunRequest {
   occurrenceKey: string;
   dueWindow: string;
@@ -94,10 +108,12 @@ export interface ModelGatedRunRequest {
     evaluationInput?: EvaluationInput;
     evidenceRevision?: string;
     quoteTimestampMs?: number;
+    quoteBinding?: Partial<QuoteBoundSwapParams>;
     nowMs?: number;
   };
   modelDecision: ModelDecisionInput;
   quote: QuoteFreshnessInput;
+  quoteBinding?: QuoteBoundSwapParams;
   route: RouteIdentity;
   budget: BudgetCheckInput;
   nowMs?: number;
@@ -357,6 +373,7 @@ export class OccurrenceRunner {
       route: request.route,
       quoteTimestampMs: request.quote.quoteTimestampMs,
       maxQuoteAgeMs: request.quote.maxQuoteAgeMs,
+      quoteBinding: request.quoteBinding,
       evidenceRevision: request.evidenceRevision,
       expectedEvidenceRevision: request.expectedEvidenceRevision,
       expiryMs: request.expiryMs,
@@ -411,6 +428,10 @@ export class OccurrenceRunner {
       latest?.evidenceRevision ?? request.evidenceRevision;
     const preSignQuoteTimestampMs =
       latest?.quoteTimestampMs ?? request.quote.quoteTimestampMs;
+    const preSignQuoteBinding =
+      request.quoteBinding && latest?.quoteBinding
+        ? { ...request.quoteBinding, ...latest.quoteBinding }
+        : request.quoteBinding;
 
     const preSignBlock = this.checkModelAndPolicyGate({
       modelDecision: request.modelDecision,
@@ -418,6 +439,7 @@ export class OccurrenceRunner {
       route: request.route,
       quoteTimestampMs: preSignQuoteTimestampMs,
       maxQuoteAgeMs: request.quote.maxQuoteAgeMs,
+      quoteBinding: preSignQuoteBinding,
       evidenceRevision: preSignEvidenceRevision,
       expectedEvidenceRevision: request.expectedEvidenceRevision,
       expiryMs: request.expiryMs,
@@ -506,6 +528,7 @@ export class OccurrenceRunner {
     route: RouteIdentity;
     quoteTimestampMs: number;
     maxQuoteAgeMs: number;
+    quoteBinding?: QuoteBoundSwapParams;
     evidenceRevision: string;
     expectedEvidenceRevision: string;
     expiryMs: number;
@@ -575,6 +598,90 @@ export class OccurrenceRunner {
         reconciled: false,
         reason: 'STALE_QUOTE',
       };
+    }
+
+    if (params.quoteBinding) {
+      const fixedAmountWeibars = convertHbarAmount(
+        FIXED_SMOKE_INPUT_HBAR
+      ).weibarsTxValue.toString();
+      if (
+        params.budget.amountWeibars !== params.quoteBinding.pinnedAmountWeibars ||
+        params.quoteBinding.pinnedAmountWeibars !== fixedAmountWeibars
+      ) {
+        return {
+          status: 'POLICY_BLOCKED',
+          occurrence: null,
+          signed: false,
+          broadcast: false,
+          reconciled: false,
+          reason: `PINNED_AMOUNT_MISMATCH: expected ${fixedAmountWeibars}, got ${params.budget.amountWeibars}`,
+        };
+      }
+
+      if (
+        params.route.recipient.toLowerCase() !==
+          params.quoteBinding.pinnedRecipient.toLowerCase() ||
+        params.evaluationInput.route.recipient.toLowerCase() !==
+          params.quoteBinding.pinnedRecipient.toLowerCase()
+      ) {
+        return {
+          status: 'POLICY_BLOCKED',
+          occurrence: null,
+          signed: false,
+          broadcast: false,
+          reconciled: false,
+          reason: `PINNED_RECIPIENT_MISMATCH: expected ${params.quoteBinding.pinnedRecipient}`,
+        };
+      }
+
+      let expectedMinOut: bigint;
+      try {
+        expectedMinOut = calculateMinOut(
+          BigInt(params.quoteBinding.freshExpectedOutUnits),
+          params.quoteBinding.slippageBps
+        );
+      } catch (err) {
+        return {
+          status: 'POLICY_BLOCKED',
+          occurrence: null,
+          signed: false,
+          broadcast: false,
+          reconciled: false,
+          reason:
+            err instanceof Error
+              ? `INVALID_QUOTE_BINDING: ${err.message}`
+              : 'INVALID_QUOTE_BINDING',
+        };
+      }
+
+      if (
+        BigInt(params.quoteBinding.preparedMinOutUnits) !== expectedMinOut ||
+        BigInt(params.budget.minOutUnits) !== expectedMinOut
+      ) {
+        return {
+          status: 'POLICY_BLOCKED',
+          occurrence: null,
+          signed: false,
+          broadcast: false,
+          reconciled: false,
+          reason: `QUOTE_CHANGED: MIN_OUT_MISMATCH (prepared ${params.quoteBinding.preparedMinOutUnits}, expected ${expectedMinOut.toString()})`,
+        };
+      }
+
+      if (
+        BigInt(params.quoteBinding.feeCeilingWei) <= 0n ||
+        BigInt(params.quoteBinding.estimatedFeeWei) >
+          BigInt(params.quoteBinding.feeCeilingWei)
+      ) {
+        return {
+          status: 'POLICY_BLOCKED',
+          occurrence: null,
+          signed: false,
+          broadcast: false,
+          reconciled: false,
+          reason: `FEE_CEILING_EXCEEDED: estimated ${params.quoteBinding.estimatedFeeWei} > ceiling ${params.quoteBinding.feeCeilingWei}`,
+        };
+      }
     }
 
     if (params.evidenceRevision !== params.expectedEvidenceRevision) {
