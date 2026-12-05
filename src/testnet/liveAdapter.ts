@@ -18,6 +18,7 @@ import {
   PINNED_SWAP_PATH,
   SAUCERSWAP_V1_ROUTER,
   SAUCERSWAP_V1_ROUTER_ABI,
+  SAUCE_TOKEN,
 } from '../preflight/constants.js';
 import type {
   BroadcastResult,
@@ -159,7 +160,7 @@ export class LiveHederaSwapSigner implements SwapSigner {
 export class LiveHederaSwapSubmitter implements SwapSubmitter {
   private readonly client: HederaPublicClient;
   private readonly accountId: string;
-  private readonly beforeSauceUnits: bigint;
+  private readonly beforeSauceUnits: bigint | null;
   private readonly minOutUnits: bigint;
   private readonly receiptTimeoutMs: number;
   private readonly evidenceByTxHash = new Map<string, LiveReceiptEvidence>();
@@ -167,13 +168,13 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
   constructor(params: {
     client: HederaPublicClient;
     accountId: string;
-    beforeSauceUnits: bigint;
+    beforeSauceUnits?: bigint;
     minOutUnits: bigint;
     receiptTimeoutMs?: number;
   }) {
     this.client = params.client;
     this.accountId = params.accountId;
-    this.beforeSauceUnits = params.beforeSauceUnits;
+    this.beforeSauceUnits = params.beforeSauceUnits ?? null;
     this.minOutUnits = params.minOutUnits;
     this.receiptTimeoutMs = params.receiptTimeoutMs ?? 60_000;
   }
@@ -228,12 +229,12 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
         consensusTimestamp: mirror.consensusTimestamp,
         afterHbarTinybars: mirror.afterStatus.hbarBalanceTinybars,
         afterSauceUnits: mirror.afterStatus.sauceBalanceUnits,
-        sauceDeltaUnits: mirror.sauceDeltaUnits,
+        sauceDeltaUnits: mirror.sauceDeltaUnits ?? '0',
       });
 
       return {
         status: 'CONFIRMED',
-        sauceDeltaUnits: mirror.sauceDeltaUnits,
+        sauceDeltaUnits: mirror.sauceDeltaUnits ?? '0',
       };
     } catch {
       // Uncertain broadcast/receipt: return UNKNOWN so OccurrenceRunner stays
@@ -242,7 +243,10 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
     }
   }
 
-  async reconcile(txHash: string): Promise<ReconcileResult> {
+  async reconcile(
+    txHash: string,
+    expectedBeforeSauceUnits?: string
+  ): Promise<ReconcileResult> {
     try {
       const receipt = await this.client
         .getTransactionReceipt({ hash: txHash as Hex })
@@ -259,7 +263,10 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
         };
       }
 
-      const mirror = await this.fetchMirrorOnce(txHash as Hex);
+      const mirror = await this.fetchMirrorOnce(
+        txHash as Hex,
+        expectedBeforeSauceUnits
+      );
       if (
         mirror.contractResultStatus &&
         mirror.contractResultStatus !== 'SUCCESS'
@@ -270,16 +277,18 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
         };
       }
 
+      if (mirror.sauceDeltaUnits === null) {
+        return { status: 'PENDING' };
+      }
+
       const effectiveGasPrice = receipt.effectiveGasPrice ?? 0n;
       const actualFeeWei = receipt.gasUsed * effectiveGasPrice;
-      const afterSauce = BigInt(mirror.afterStatus.sauceBalanceUnits ?? '0');
-      const delta = afterSauce - this.beforeSauceUnits;
+      const delta = BigInt(mirror.sauceDeltaUnits);
 
       if (delta < this.minOutUnits && mirror.contractResultStatus === null) {
         return { status: 'PENDING' };
       }
 
-      const sauceDeltaUnits = (delta >= 0n ? delta : 0n).toString();
       this.evidenceByTxHash.set(txHash.toLowerCase(), {
         txHash: txHash as Hex,
         blockNumber: receipt.blockNumber.toString(),
@@ -291,24 +300,27 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
         consensusTimestamp: mirror.consensusTimestamp,
         afterHbarTinybars: mirror.afterStatus.hbarBalanceTinybars,
         afterSauceUnits: mirror.afterStatus.sauceBalanceUnits,
-        sauceDeltaUnits,
+        sauceDeltaUnits: mirror.sauceDeltaUnits ?? '0',
       });
 
       return {
         status: 'CONFIRMED',
-        sauceDeltaUnits,
+        sauceDeltaUnits: mirror.sauceDeltaUnits ?? '0',
       };
     } catch {
       return { status: 'UNKNOWN' };
     }
   }
 
-  private async fetchMirrorOnce(txHash: Hex): Promise<{
+  private async fetchMirrorOnce(
+    txHash: Hex,
+    expectedBeforeSauceUnits?: string
+  ): Promise<{
     afterStatus: AccountStatus;
     contractResultStatus: string | null;
     transactionId: string | null;
     consensusTimestamp: string | null;
-    sauceDeltaUnits: string;
+    sauceDeltaUnits: string | null;
   }> {
     const [afterStatus, crRes] = await Promise.all([
       fetchMirrorAccountStatus(this.accountId),
@@ -320,6 +332,8 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
     let contractResultStatus: string | null = null;
     let transactionId: string | null = null;
     let consensusTimestamp: string | null = null;
+    let txTokenTransferCredit = 0n;
+    let hasTxTokenTransferEvidence = false;
 
     if (crRes && crRes.ok) {
       const crData = (await crRes.json()) as {
@@ -335,21 +349,76 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
         ).catch(() => null);
         if (txRes && txRes.ok) {
           const txData = (await txRes.json()) as {
-            transactions?: Array<{ transaction_id?: string }>;
+            transactions?: Array<{
+              transaction_id?: string;
+              token_transfers?: Array<{
+                token_id?: string;
+                account?: string;
+                amount?: number;
+              }>;
+            }>;
           };
-          transactionId = txData.transactions?.[0]?.transaction_id ?? null;
+          const txEntry = txData.transactions?.[0];
+          transactionId = txEntry?.transaction_id ?? null;
+
+          // Check /transactions/{transactionId} for authoritative tx-specific token_transfers.
+          let transfers = txEntry?.token_transfers;
+          if ((!transfers || transfers.length === 0) && transactionId) {
+            const byIdRes = await fetch(
+              `${HEDERA_TESTNET_MIRROR_URL}/transactions/${encodeURIComponent(transactionId)}`
+            ).catch(() => null);
+            if (byIdRes && byIdRes.ok) {
+              const byIdData = (await byIdRes.json()) as {
+                transactions?: Array<{
+                  token_transfers?: Array<{
+                    token_id?: string;
+                    account?: string;
+                    amount?: number;
+                  }>;
+                }>;
+              };
+              transfers = byIdData.transactions?.[0]?.token_transfers;
+            }
+          }
+
+          if (transfers && transfers.length > 0) {
+            for (const transfer of transfers) {
+              if (
+                transfer.token_id === SAUCE_TOKEN.accountId &&
+                transfer.account === this.accountId &&
+                typeof transfer.amount === 'number' &&
+                transfer.amount > 0
+              ) {
+                txTokenTransferCredit += BigInt(transfer.amount);
+                hasTxTokenTransferEvidence = true;
+              }
+            }
+          }
         }
       }
     }
 
-    const afterSauce = BigInt(afterStatus.sauceBalanceUnits ?? '0');
-    const delta = afterSauce - this.beforeSauceUnits;
+    let sauceDeltaUnits: string | null = null;
+    if (hasTxTokenTransferEvidence) {
+      sauceDeltaUnits = txTokenTransferCredit.toString();
+    } else {
+      const baselineBefore =
+        expectedBeforeSauceUnits !== undefined
+          ? BigInt(expectedBeforeSauceUnits)
+          : this.beforeSauceUnits;
+      if (baselineBefore !== null && afterStatus.sauceBalanceUnits !== null) {
+        const afterSauce = BigInt(afterStatus.sauceBalanceUnits);
+        const delta = afterSauce - baselineBefore;
+        sauceDeltaUnits = (delta >= 0n ? delta : 0n).toString();
+      }
+    }
+
     return {
       afterStatus,
       contractResultStatus,
       transactionId,
       consensusTimestamp,
-      sauceDeltaUnits: (delta >= 0n ? delta : 0n).toString(),
+      sauceDeltaUnits,
     };
   }
 
@@ -358,7 +427,7 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
     contractResultStatus: string | null;
     transactionId: string | null;
     consensusTimestamp: string | null;
-    sauceDeltaUnits: string;
+    sauceDeltaUnits: string | null;
   }> {
     const maxAttempts = 12;
     let last: Awaited<ReturnType<LiveHederaSwapSubmitter['fetchMirrorOnce']>> | null =
@@ -368,6 +437,7 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
       last = await this.fetchMirrorOnce(txHash);
       if (
         last.afterStatus.sauceAssociated === true &&
+        last.sauceDeltaUnits !== null &&
         BigInt(last.sauceDeltaUnits) >= this.minOutUnits &&
         last.contractResultStatus !== null
       ) {

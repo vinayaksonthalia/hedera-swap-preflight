@@ -54,7 +54,10 @@ export interface SwapSubmitter {
     nonce: number;
     signedPayload?: string;
   }): Promise<BroadcastResult>;
-  reconcile(txHash: string): Promise<ReconcileResult>;
+  reconcile(
+    txHash: string,
+    expectedBeforeSauceUnits?: string
+  ): Promise<ReconcileResult>;
 }
 
 export interface RunOccurrenceRequest {
@@ -116,6 +119,10 @@ export interface ModelGatedRunRequest {
   quoteBinding?: QuoteBoundSwapParams;
   route: RouteIdentity;
   budget: BudgetCheckInput;
+  beforeBalanceSnapshot?: {
+    sauceUnits: string;
+    hbarTinybars: string;
+  };
   nowMs?: number;
 }
 
@@ -393,6 +400,8 @@ export class OccurrenceRunner {
       expiryMs: request.expiryMs,
       amountWeibars: request.budget.amountWeibars,
       minOutUnits: request.budget.minOutUnits,
+      beforeSauceUnits: request.beforeBalanceSnapshot?.sauceUnits,
+      beforeHbarTinybars: request.beforeBalanceSnapshot?.hbarTinybars,
       nowMs,
     });
 
@@ -925,7 +934,10 @@ export class OccurrenceRunner {
 
     let reconcileResult: ReconcileResult;
     try {
-      reconcileResult = await this.submitter.reconcile(existing.txHash);
+      reconcileResult = await this.submitter.reconcile(
+        existing.txHash,
+        existing.beforeSauceUnits ?? undefined
+      );
     } catch {
       const pending = this.store.markBroadcastPending({
         occurrenceKey: existing.occurrenceKey,

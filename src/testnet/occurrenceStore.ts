@@ -22,6 +22,8 @@ export interface OccurrenceRecord {
   nonce: number | null;
   failureReason: string | null;
   sauceDeltaUnits: string | null;
+  beforeSauceUnits: string | null;
+  beforeHbarTinybars: string | null;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -43,6 +45,8 @@ export interface ClaimOccurrenceInput {
   expiryMs: number;
   amountWeibars: string;
   minOutUnits: string;
+  beforeSauceUnits?: string;
+  beforeHbarTinybars?: string;
   nowMs?: number;
 }
 
@@ -75,6 +79,8 @@ interface RawOccurrenceRow {
   nonce: number | null;
   failure_reason: string | null;
   sauce_delta_units: string | null;
+  before_sauce_units: string | null;
+  before_hbar_tinybars: string | null;
   created_at_ms: number;
   updated_at_ms: number;
 }
@@ -102,6 +108,8 @@ function mapOccurrenceRow(row: RawOccurrenceRow): OccurrenceRecord {
     nonce: row.nonce,
     failureReason: row.failure_reason,
     sauceDeltaUnits: row.sauce_delta_units,
+    beforeSauceUnits: row.before_sauce_units,
+    beforeHbarTinybars: row.before_hbar_tinybars,
     createdAtMs: row.created_at_ms,
     updatedAtMs: row.updated_at_ms,
   };
@@ -191,6 +199,8 @@ export class OccurrenceStore {
         nonce INTEGER,
         failure_reason TEXT,
         sauce_delta_units TEXT,
+        before_sauce_units TEXT,
+        before_hbar_tinybars TEXT,
         created_at_ms INTEGER NOT NULL,
         updated_at_ms INTEGER NOT NULL,
         FOREIGN KEY (mandate_id) REFERENCES mandates(mandate_id),
@@ -200,6 +210,18 @@ export class OccurrenceStore {
       CREATE INDEX IF NOT EXISTS idx_occurrences_state
         ON occurrences(state);
     `);
+
+    // Migrate existing DBs that predate before_sauce_units / before_hbar_tinybars.
+    const cols = this.db
+      .prepare('PRAGMA table_info(occurrences)')
+      .all() as unknown as Array<{ name: string }>;
+    const colNames = new Set(cols.map((c) => c.name));
+    if (!colNames.has('before_sauce_units')) {
+      this.db.exec('ALTER TABLE occurrences ADD COLUMN before_sauce_units TEXT;');
+    }
+    if (!colNames.has('before_hbar_tinybars')) {
+      this.db.exec('ALTER TABLE occurrences ADD COLUMN before_hbar_tinybars TEXT;');
+    }
   }
 
   private withImmediateTx<T>(fn: () => T): T {
@@ -342,8 +364,9 @@ export class OccurrenceStore {
           `INSERT INTO occurrences (
             occurrence_key, mandate_id, due_window, policy_revision, evidence_revision,
             expiry_ms, state, amount_weibars, min_out_units, tx_hash, nonce,
-            failure_reason, sauce_delta_units, created_at_ms, updated_at_ms
-          ) VALUES (?, ?, ?, ?, ?, ?, 'CLAIMED', ?, ?, NULL, NULL, NULL, NULL, ?, ?)`
+            failure_reason, sauce_delta_units, before_sauce_units, before_hbar_tinybars,
+            created_at_ms, updated_at_ms
+          ) VALUES (?, ?, ?, ?, ?, ?, 'CLAIMED', ?, ?, NULL, NULL, NULL, NULL, ?, ?, ?, ?)`
         )
         .run(
           input.occurrenceKey,
@@ -354,6 +377,8 @@ export class OccurrenceStore {
           input.expiryMs,
           input.amountWeibars,
           input.minOutUnits,
+          input.beforeSauceUnits ?? null,
+          input.beforeHbarTinybars ?? null,
           nowMs,
           nowMs
         );
@@ -366,6 +391,42 @@ export class OccurrenceStore {
         claimed: true,
         occurrence: mapOccurrenceRow(inserted),
       };
+    });
+  }
+
+  setBeforeBalanceSnapshot(
+    occurrenceKey: string,
+    snapshot: { sauceUnits: string; hbarTinybars: string; nowMs?: number }
+  ): OccurrenceRecord {
+    const nowMs = snapshot.nowMs ?? Date.now();
+    assertNonNegativeBigIntString(snapshot.sauceUnits, 'sauceUnits');
+    assertNonNegativeBigIntString(snapshot.hbarTinybars, 'hbarTinybars');
+
+    return this.withImmediateTx(() => {
+      const row = this.db
+        .prepare('SELECT * FROM occurrences WHERE occurrence_key = ?')
+        .get(occurrenceKey) as unknown as RawOccurrenceRow | undefined;
+      if (!row) {
+        throw new Error(`Occurrence not found: ${occurrenceKey}`);
+      }
+      if (row.state === 'CONFIRMED' || row.state === 'FAILED') {
+        throw new Error(
+          `Cannot set before-balance snapshot for terminal occurrence ${occurrenceKey} (${row.state})`
+        );
+      }
+
+      this.db
+        .prepare(
+          `UPDATE occurrences
+           SET before_sauce_units = ?, before_hbar_tinybars = ?, updated_at_ms = ?
+           WHERE occurrence_key = ?`
+        )
+        .run(snapshot.sauceUnits, snapshot.hbarTinybars, nowMs, occurrenceKey);
+
+      const updated = this.db
+        .prepare('SELECT * FROM occurrences WHERE occurrence_key = ?')
+        .get(occurrenceKey) as unknown as RawOccurrenceRow;
+      return mapOccurrenceRow(updated);
     });
   }
 
