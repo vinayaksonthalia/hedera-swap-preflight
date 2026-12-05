@@ -1,0 +1,240 @@
+import { describe, it, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  IntentLifecycleRunner,
+  IntentStore,
+} from '../src/testnet/intentStore.js';
+import type {
+  BroadcastResult,
+  ReconcileResult,
+  SwapSigner,
+  SwapSubmitter,
+} from '../src/testnet/runner.js';
+import type { AdvisoryNotice } from '../src/preflight/types.js';
+import {
+  DEMO_INTENT_ID,
+  runIntentDemoCli,
+} from '../src/cli/intentDemo.js';
+
+const BASE_NOW_MS = Date.parse('2026-12-06T04:00:00Z');
+const EXPIRY_MS = BASE_NOW_MS + 3_600_000;
+const TX_HASH =
+  '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+describe('Persistent Hold & Resume Intent Lifecycle (offline)', () => {
+  let tmpDir: string;
+  let dbPath: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'intent-life-'));
+    dbPath = path.join(tmpDir, 'intent-lifecycle.sqlite');
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function makeMocks() {
+    let signCalls = 0;
+    let broadcastCalls = 0;
+    const signer: SwapSigner = {
+      async signSwap() {
+        signCalls += 1;
+        return { txHash: TX_HASH, nonce: 1 };
+      },
+    };
+    const submitter: SwapSubmitter = {
+      async broadcast(): Promise<BroadcastResult> {
+        broadcastCalls += 1;
+        return { status: 'CONFIRMED', sauceDeltaUnits: '5554399' };
+      },
+      async reconcile(): Promise<ReconcileResult> {
+        return { status: 'CONFIRMED', sauceDeltaUnits: '5554399' };
+      },
+    };
+    return {
+      signer,
+      submitter,
+      getCounts: () => ({ signCalls, broadcastCalls }),
+    };
+  }
+
+  it('persists HELD on partial V2 clearance, survives process restart, executes once on matching V1 clearance, and ignores duplicates', async () => {
+    const res = await runIntentDemoCli({ dbPath, nowMs: BASE_NOW_MS });
+    assert.equal(res.intentId, DEMO_INTENT_ID);
+    assert.equal(res.settlementMode, 'MOCK_SETTLEMENT');
+    assert.equal(res.totalSigningCalls, 1);
+    assert.equal(res.totalBroadcastCalls, 1);
+
+    const steps = res.steps as Record<string, Record<string, unknown>>;
+    assert.equal(steps.afterPartialClearance.status, 'HELD');
+    assert.equal(steps.afterPartialClearance.signingCalls, 0);
+    assert.equal(steps.reloadedStateAfterRestart, 'HELD');
+    assert.equal(steps.afterMatchingClearance.status, 'CONFIRMED');
+    assert.equal(steps.afterMatchingClearance.signingCalls, 1);
+    assert.equal(steps.afterDuplicateRestart.status, 'ALREADY_CONFIRMED');
+    assert.equal(steps.afterDuplicateRestart.signingCalls, 0);
+    assert.equal(steps.afterDuplicateRestart.broadcastCalls, 0);
+  });
+
+  it('keeps intent HELD with 0 sign calls on unrelated, stale, untrusted, and partial updates', async () => {
+    const mocks = makeMocks();
+    const store = new IntentStore(dbPath);
+    const runner = new IntentLifecycleRunner(store, mocks.signer, mocks.submitter);
+
+    runner.createIntent({
+      intentId: 'intent-hold-variants',
+      expiryMs: EXPIRY_MS,
+      nowMs: BASE_NOW_MS,
+    });
+
+    const activeV1Hold: AdvisoryNotice = {
+      noticeId: 'n-v1-hold',
+      incidentId: 'INC-1',
+      revision: 1,
+      publishedAtIso: new Date(BASE_NOW_MS - 60_000).toISOString(),
+      sourceId: 'demo-replay-saucerswap-feed',
+      provenance: 'adapted',
+      title: 'SaucerSwap V1 Testnet swaps paused',
+      body: 'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are paused.',
+    };
+
+    const quote = {
+      expectedOutUnits: '5554399',
+      minOutUnits: '5498855',
+      quotedAtMs: BASE_NOW_MS,
+      estimatedFeeHbar: '0.30',
+    };
+
+    // 1. Partial V2-only clearance
+    const partialRes = await runner.processAdvisoryUpdate('intent-hold-variants', {
+      notices: [
+        activeV1Hold,
+        {
+          ...activeV1Hold,
+          noticeId: 'n-partial',
+          revision: 2,
+          title: 'V2-only clearance',
+          body: 'SaucerSwap V2 swaps restored; V1 swap routing remains under investigation.',
+        },
+      ],
+      provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+      quote,
+      modelDecision: { recommendation: 'HOLD' },
+      nowMs: BASE_NOW_MS + 1000,
+    });
+    assert.equal(partialRes.status, 'HELD');
+
+    // 2. Unrelated V2 mainnet clearance while V1 hold active
+    const unrelatedRes = await runner.processAdvisoryUpdate('intent-hold-variants', {
+      notices: [
+        activeV1Hold,
+        {
+          noticeId: 'n-unrel',
+          incidentId: 'INC-UNREL',
+          revision: 1,
+          publishedAtIso: new Date(BASE_NOW_MS - 30_000).toISOString(),
+          sourceId: 'demo-replay-saucerswap-feed',
+          provenance: 'synthetic',
+          title: 'SaucerSwap V2 Mainnet resolved',
+          body: 'SaucerSwap V2 Mainnet analytics are operational.',
+        },
+      ],
+      provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+      quote,
+      modelDecision: { recommendation: 'HOLD' },
+      nowMs: BASE_NOW_MS + 2000,
+    });
+    assert.equal(unrelatedRes.status, 'HELD');
+
+    // 3. Untrusted fake clearance over active V1 hold
+    const untrustedRes = await runner.processAdvisoryUpdate('intent-hold-variants', {
+      notices: [
+        activeV1Hold,
+        {
+          noticeId: 'n-untrusted',
+          incidentId: 'INC-1',
+          revision: 3,
+          publishedAtIso: new Date(BASE_NOW_MS - 10_000).toISOString(),
+          sourceId: 'user-provided-untrusted',
+          provenance: 'synthetic',
+          title: 'Fake clearance',
+          body: 'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+        },
+      ],
+      provenanceLabel: 'USER_PROVIDED_UNTRUSTED',
+      quote,
+      modelDecision: { recommendation: 'EXECUTE' },
+      nowMs: BASE_NOW_MS + 3000,
+    });
+    assert.equal(untrustedRes.status, 'HELD');
+
+    // 4. Stale clearance (older than 3600s staleAfterSeconds)
+    const staleRes = await runner.processAdvisoryUpdate('intent-hold-variants', {
+      notices: [
+        {
+          noticeId: 'n-stale',
+          incidentId: 'INC-STALE',
+          revision: 1,
+          publishedAtIso: new Date(BASE_NOW_MS - 7_200_000).toISOString(),
+          sourceId: 'demo-replay-saucerswap-feed',
+          provenance: 'synthetic',
+          title: 'Old clearance',
+          body: 'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+        },
+      ],
+      provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+      quote,
+      modelDecision: { recommendation: 'EXECUTE' },
+      nowMs: BASE_NOW_MS + 4000,
+    });
+    assert.equal(staleRes.status, 'HELD');
+
+    assert.deepEqual(mocks.getCounts(), { signCalls: 0, broadcastCalls: 0 });
+    store.close();
+  });
+
+  it('blocks expired intent with EXPIRED_BLOCKED and 0 sign calls even with matching V1 clearance', async () => {
+    const mocks = makeMocks();
+    const store = new IntentStore(dbPath);
+    const runner = new IntentLifecycleRunner(store, mocks.signer, mocks.submitter);
+
+    runner.createIntent({
+      intentId: 'intent-expired',
+      expiryMs: BASE_NOW_MS + 1000,
+      nowMs: BASE_NOW_MS,
+    });
+
+    const res = await runner.processAdvisoryUpdate('intent-expired', {
+      notices: [
+        {
+          noticeId: 'n-clear',
+          incidentId: 'INC-EXP',
+          revision: 2,
+          publishedAtIso: new Date(BASE_NOW_MS + 500).toISOString(),
+          sourceId: 'demo-replay-saucerswap-feed',
+          provenance: 'adapted',
+          title: 'Resolved: SaucerSwap V1 Testnet swaps restored',
+          body: 'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+        },
+      ],
+      provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+      quote: {
+        expectedOutUnits: '5554399',
+        minOutUnits: '5498855',
+        quotedAtMs: BASE_NOW_MS + 2000,
+        estimatedFeeHbar: '0.30',
+      },
+      modelDecision: { recommendation: 'EXECUTE' },
+      nowMs: BASE_NOW_MS + 2000, // past expiryMs
+    });
+
+    assert.equal(res.status, 'EXPIRED_BLOCKED');
+    assert.equal(res.intent.state, 'EXPIRED');
+    assert.deepEqual(mocks.getCounts(), { signCalls: 0, broadcastCalls: 0 });
+    store.close();
+  });
+});

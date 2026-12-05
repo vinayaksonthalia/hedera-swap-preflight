@@ -327,3 +327,25 @@
 ### Live Publish Attempt (`npm run hcs-audit -- --publish --confirm-hcs-publish --fee-ceiling-hbar 0.5`) — Blocked by Sandbox Proxy
 - **Blocker**: Sandbox proxy blocked raw gRPC port `50211` (`status 400`, `DEADLINE_EXCEEDED`). Zero topic created, zero messages submitted, zero HBAR spent.
 - **Store & Mirror Node**: `.hcs-audit.sqlite` recorded `txId: "0.0.11745810@1796509080.117761114"`, `state: "UNCERTAIN"`, `status: "RECONCILIATION_REQUIRED"`; Mirror Node `/api/v1/transactions/0.0.11745810-1796509080-117761114` returned `HTTP/2 404`.
+
+---
+
+## 2026-12-06 — Persistent Hold & Resume Intent Lifecycle (`IntentStore` + `intent-demo`)
+
+### Changed / Created Files
+- `src/testnet/intentStore.ts`: `IntentStore` (`node:sqlite` `DatabaseSync` on `.intent-lifecycle.sqlite`, WAL mode, `BEGIN IMMEDIATE`, `intents` & `intent_timeline` tables) and `IntentLifecycleRunner` (`createIntent`, `processAdvisoryUpdate` enforcing `CONFIRMED -> ALREADY_CONFIRMED`, `nowMs >= expiryMs -> EXPIRED_BLOCKED`, `HOLD`/`REVIEW`/model `HOLD -> HELD`, and `ELIGIBLE_UNDER_POLICY` + model `EXECUTE` + fresh quote + fee cap + `validatePinnedRoute` -> single `MOCK_SETTLEMENT` execution).
+- `src/cli/intentDemo.ts` & `package.json` (`"intent-demo": "tsx src/cli/intentDemo.ts"`): Demonstrates `CREATED -> HELD -> [process restart] -> CONFIRMED -> [duplicate restart] -> ALREADY_CONFIRMED` on `intentId: "intent-v1-hbar-sauce-01"` using `DEMO_ADAPTED_REPLAY` and `MOCK_SETTLEMENT`.
+- `test/intent-lifecycle.test.ts`: 3/3 offline tests in `Persistent Hold & Resume Intent Lifecycle (offline)`:
+  1. `persists HELD on partial V2 clearance, survives process restart, executes once on matching V1 clearance, and ignores duplicates`
+  2. `keeps intent HELD with 0 sign calls on unrelated, stale, untrusted, and partial updates`
+  3. `blocks expired intent with EXPIRED_BLOCKED and 0 sign calls even with matching V1 clearance`
+
+### Commands & Results
+- `npm run build` (`tsc`): Exited `0`.
+- `npm run typecheck` (`tsc --noEmit`): Exited `0`.
+- `npm test` (offline): **73/73 passed** across **16 suites** (0 failed, 0 skipped).
+- `npm run intent-demo`: Exited `0`, `mode: "INTENT_LIFECYCLE_DEMO"`, `provenanceLabel: "DEMO_ADAPTED_REPLAY"`, `settlementMode: "MOCK_SETTLEMENT"`, `intentId: "intent-v1-hbar-sauce-01"`, `totalSigningCalls: 1`, `totalBroadcastCalls: 1`:
+  1. `INTENT_CREATED` (`CREATED`, `signingCalls: 0`, `broadcastCalls: 0`)
+  2. `STEP_2_PARTIAL_V2_CLEARANCE_HOLD` (`HELD`, `["PARTIAL_CLEARANCE_HOLD", "MODEL_HOLD"]`, `signingCalls: 0`, `broadcastCalls: 0`)
+  3. *(Process restart — new `IntentStore` + `IntentLifecycleRunner` on `.intent-lifecycle.sqlite`, reloaded `HELD`)* -> `STEP_3_RESTART_MATCHING_V1_EXECUTE` (`CONFIRMED`, `["EXPLICIT_MATCHING_CLEARANCE", "MOCK_SETTLEMENT_CONFIRMED"]`, `signingCalls: 1`, `broadcastCalls: 1`)
+  4. `STEP_4_DUPLICATE_REPLAY_IGNORED` (`CONFIRMED` / `ALREADY_CONFIRMED`, `["ALREADY_CONFIRMED", "DUPLICATE_REPLAY_IGNORED"]`, `signingCalls: 0`, `broadcastCalls: 0`)
