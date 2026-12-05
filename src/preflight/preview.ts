@@ -59,6 +59,11 @@ export interface SmokeSwapPreview {
     maxFeeHbar: string;
     maxFeeWeibars: string;
     maxFeeTinybars: string;
+    estimatedGas: string | null;
+    gasPriceWei: string | null;
+    estimatedFeeWeibars: string | null;
+    estimatedFeeHbar: string | null;
+    withinCeiling: boolean | null;
   };
   expiry: {
     deadlineSeconds: number;
@@ -165,6 +170,14 @@ export function buildSmokeSwapPreview(params: {
       maxFeeHbar: `${DEFAULT_FEE_CEILING_HBAR} HBAR`,
       maxFeeWeibars: feeCeilingWeibars.toString(),
       maxFeeTinybars: feeCeilingTinybars.toString(),
+      estimatedGas: params.simulation.estimatedGas,
+      gasPriceWei: params.simulation.gasPriceWei,
+      estimatedFeeWeibars: params.simulation.estimatedFeeWeibars,
+      estimatedFeeHbar: params.simulation.estimatedFeeHbar,
+      withinCeiling:
+        params.simulation.estimatedFeeWeibars !== null
+          ? BigInt(params.simulation.estimatedFeeWeibars) <= feeCeilingWeibars
+          : null,
     },
     expiry: {
       deadlineSeconds,

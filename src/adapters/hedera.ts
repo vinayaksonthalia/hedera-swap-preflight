@@ -42,6 +42,10 @@ export interface SimulationResult {
   supported: boolean;
   succeeded: boolean;
   simulatedAmounts: string[] | null;
+  estimatedGas: string | null;
+  gasPriceWei: string | null;
+  estimatedFeeWeibars: string | null;
+  estimatedFeeHbar: string | null;
   reason: string;
 }
 
@@ -111,6 +115,10 @@ export async function simulateSwapReadOnly(
       supported: true,
       succeeded: false,
       simulatedAmounts: null,
+      estimatedGas: null,
+      gasPriceWei: null,
+      estimatedFeeWeibars: null,
+      estimatedFeeHbar: null,
       reason:
         'Skipped read-only swap simulation: public signer/recipient address is not configured yet (requires funded signer and SAUCE-associated recipient on Hedera Testnet).',
     };
@@ -128,11 +136,30 @@ export async function simulateSwapReadOnly(
       account: params.account,
     });
 
+    const [estimatedGas, gasPriceWei] = await Promise.all([
+      client.estimateContractGas({
+        address: SAUCERSWAP_V1_ROUTER.evmAddress,
+        abi: SAUCERSWAP_V1_ROUTER_ABI,
+        functionName: 'swapExactETHForTokens',
+        args: [params.minOut, path, params.recipient, params.deadlineUnix],
+        value: params.weibarsTxValue,
+        account: params.account,
+      }),
+      client.getGasPrice(),
+    ]);
+
+    const estimatedFeeWeibars = estimatedGas * gasPriceWei;
+    const estimatedFeeHbar = formatUnits(estimatedFeeWeibars, 18);
+
     return {
       attempted: true,
       supported: true,
       succeeded: true,
       simulatedAmounts: result.map((v) => v.toString()),
+      estimatedGas: estimatedGas.toString(),
+      gasPriceWei: gasPriceWei.toString(),
+      estimatedFeeWeibars: estimatedFeeWeibars.toString(),
+      estimatedFeeHbar,
       reason: 'eth_call / simulateContract succeeded without revert.',
     };
   } catch (err) {
@@ -143,6 +170,10 @@ export async function simulateSwapReadOnly(
       supported: !message.toLowerCase().includes('unsupported'),
       succeeded: false,
       simulatedAmounts: null,
+      estimatedGas: null,
+      gasPriceWei: null,
+      estimatedFeeWeibars: null,
+      estimatedFeeHbar: null,
       reason: `Read-only simulation reverted/failed on relay: ${shortReason}`,
     };
   }

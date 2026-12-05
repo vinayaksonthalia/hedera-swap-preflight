@@ -119,6 +119,11 @@ function formatHumanPreview(preview: SmokeSwapPreview): string {
     `Expected Out:  ${preview.quote.expectedOutFormatted} (${preview.quote.expectedOutUnits} base units, 6 decimals)`,
     `Min Output:    ${preview.quote.minOutFormatted} (${preview.quote.minOutUnits} base units @ ${preview.quote.slippageBps} bps slippage)`,
     `Fee Ceiling:   ${preview.feeCeiling.maxFeeHbar} (${preview.feeCeiling.maxFeeWeibars} weibars)`,
+    `Estimated Fee: ${
+      preview.feeCeiling.estimatedFeeHbar !== null
+        ? `${preview.feeCeiling.estimatedFeeHbar} HBAR (gas: ${preview.feeCeiling.estimatedGas}, gasPrice: ${preview.feeCeiling.gasPriceWei} wei) | withinCeiling: ${String(preview.feeCeiling.withinCeiling)}`
+        : 'unavailable'
+    }`,
     `Expiry:        ${preview.expiry.deadlineSeconds}s (${preview.expiry.expiresAtIso}, unix ${preview.expiry.deadlineUnix})`,
     '',
     '[Read-Only Simulation]',
