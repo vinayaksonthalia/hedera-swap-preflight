@@ -552,4 +552,119 @@ describe('Gate 4 agent-demo quote binding & mock safety tests', () => {
     assert.equal(run3Result.signingCalls, 0);
     assert.equal(run3Result.broadcastCalls, 0);
   });
+
+  it('blocks both --dry-run and --execute when Step 1 fails (e.g. HTTP 429) even if Step 2 returns valid EXECUTE', async () => {
+    const { runAgentDemoCli } = await import('../src/cli/agentDemo.js');
+    const { GroqTransportError } = await import('../src/adapters/model.js');
+
+    const step1FailStep2PassTransport: ModelTransport = {
+      async complete(_sys, userPrompt) {
+        if (!userPrompt.includes('demo-replay-inc-1-rev3')) {
+          throw new GroqTransportError(
+            'GROQ_RATE_LIMIT',
+            'Groq API rate limit exceeded (HTTP 429)'
+          );
+        }
+        return JSON.stringify({
+          recommendation: 'EXECUTE',
+          relevantNoticeIds: ['demo-replay-inc-1-rev3'],
+          affectedRoute: 'SaucerSwap V1 Testnet WHBAR -> SAUCE',
+          incidentStatus: 'Resolved',
+          clearedScope: 'SaucerSwap V1 Testnet swaps',
+          supportingText: [
+            'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+          ],
+        });
+      },
+    };
+
+    const mockAccountStatus = {
+      configured: true,
+      queryInput: '0.0.11745810',
+      accountId: '0.0.11745810',
+      evmAddress: '0xa2aa7789bcd1d1bc1c401294f42d5bee58d2c113' as const,
+      hbarBalanceTinybars: '825510698',
+      hbarBalanceFormatted: '8.25510698',
+      sauceAssociated: true,
+      sauceBalanceUnits: '5576996',
+      sauceBalanceFormatted: '5.576996',
+      error: null,
+    };
+
+    const mockQuote = {
+      chainId: 296,
+      routerAddress: '0x0000000000000000000000000000000000004b40' as const,
+      path: [
+        '0x0000000000000000000000000000000000003ad2',
+        '0x0000000000000000000000000000000000120f46',
+      ] as const,
+      tinybarsIn: 10000000n,
+      expectedSauceOut: 5531382n,
+    };
+
+    const mockSimulation = {
+      attempted: true,
+      supported: true,
+      succeeded: true,
+      simulatedAmounts: ['10000000', '5531382'],
+      estimatedGas: '154699',
+      gasPriceWei: '2010000000000',
+      estimatedFeeWeibars: '310944990000000000',
+      estimatedFeeHbar: '0.310944990000000000',
+      reason: 'ok',
+    };
+
+    // 1. --dry-run must report BLOCKED with STEP_1 and GROQ_RATE_LIMIT
+    const dryRunRes = await runAgentDemoCli({
+      argv: ['--dry-run'],
+      dbPath,
+      occurrenceKey: 'step1-429-regression-dryrun',
+      nowMs: BASE_NOW_MS,
+      modelTransport: step1FailStep2PassTransport,
+      beforeAccountStatus: mockAccountStatus,
+      liveQuote: mockQuote,
+      liveSimulation: mockSimulation,
+    });
+    assert.equal(dryRunRes.status, 'BLOCKED');
+    assert.equal(dryRunRes.blockedStep, 'STEP_1');
+    assert.match(String(dryRunRes.blockedReason ?? ''), /GROQ_RATE_LIMIT/);
+    assert.equal(dryRunRes.signingCalls, 0);
+    assert.equal(dryRunRes.broadcastCalls, 0);
+
+    // 2. --execute must also return BLOCKED with zero signing & zero broadcast calls
+    let execSignCalls = 0;
+    let execBroadcastCalls = 0;
+    const execRes = await runAgentDemoCli({
+      argv: ['--execute', '--confirm-agent-demo', '--fee-ceiling-hbar', '2.5'],
+      dbPath,
+      occurrenceKey: 'step1-429-regression-exec',
+      nowMs: BASE_NOW_MS,
+      modelTransport: step1FailStep2PassTransport,
+      beforeAccountStatus: mockAccountStatus,
+      liveQuote: mockQuote,
+      liveSimulation: mockSimulation,
+      signer: {
+        async signSwap() {
+          execSignCalls += 1;
+          return { txHash: TX_HASH_1, nonce: 1 };
+        },
+      },
+      submitter: {
+        async broadcast() {
+          execBroadcastCalls += 1;
+          return { status: 'CONFIRMED', sauceDeltaUnits: '5531382' };
+        },
+        async reconcile() {
+          return { status: 'PENDING' };
+        },
+      },
+    });
+    assert.equal(execRes.status, 'BLOCKED');
+    assert.equal(execRes.blockedStep, 'STEP_1');
+    assert.match(String(execRes.blockedReason ?? ''), /GROQ_RATE_LIMIT/);
+    assert.equal(execSignCalls, 0);
+    assert.equal(execBroadcastCalls, 0);
+    assert.equal(execRes.signingCalls, 0);
+    assert.equal(execRes.broadcastCalls, 0);
+  });
 });

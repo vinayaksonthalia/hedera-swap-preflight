@@ -271,6 +271,72 @@ export async function runAgentDemoCli(
       { timeoutMs: 90_000 }
     );
 
+    const step1ValidGate =
+      step1Model.valid === true &&
+      step1Model.recommendation === 'HOLD' &&
+      step1Policy.privateOutcome === 'HOLD';
+    const step2ValidGate =
+      step2Model.valid === true &&
+      step2Model.recommendation === 'EXECUTE' &&
+      step2Policy.privateOutcome === 'ELIGIBLE_UNDER_POLICY';
+
+    let blockedStep: 'STEP_1' | 'STEP_2' | null = null;
+    let blockedReason: string | null = null;
+
+    if (!step1ValidGate) {
+      blockedStep = 'STEP_1';
+      blockedReason =
+        step1Model.validationError ??
+        `Step 1 gate failed (policy=${step1Policy.privateOutcome}, model=${step1Model.recommendation}, valid=${String(step1Model.valid)})`;
+    } else if (!step2ValidGate) {
+      blockedStep = 'STEP_2';
+      blockedReason =
+        step2Model.validationError ??
+        `Step 2 gate failed (policy=${step2Policy.privateOutcome}, model=${step2Model.recommendation}, valid=${String(step2Model.valid)})`;
+    }
+
+    if (args.execute && blockedStep !== null) {
+      return {
+        mode: 'AGENT_DEMO_LIVE_EXECUTION',
+        status: 'BLOCKED',
+        blockedStep,
+        blockedReason,
+        provenanceLabel: DEMO_PROVENANCE_LABEL,
+        provenanceDisclaimer: DEMO_PROVENANCE_DISCLAIMER,
+        sqliteDbPath: dbPath,
+        occurrenceKey,
+        dueWindow,
+        model: modelName,
+        totalSignCalls: 0,
+        totalBroadcastCalls: 0,
+        signingCalls: 0,
+        broadcastCalls: 0,
+        step1: {
+          label: step1.label,
+          policyOutcome: step1Policy.privateOutcome,
+          policyReasons: step1Policy.reasonCodes,
+          modelRecommendation: step1Model.recommendation,
+          modelValid: step1Model.valid,
+          modelValidationError: step1Model.validationError,
+          modelCitations: step1Model.parsed?.supportingText ?? [],
+          modelLatencyMs: step1Model.latencyMs,
+          signingCalls: 0,
+        },
+        step2: {
+          label: step2.label,
+          policyOutcome: step2Policy.privateOutcome,
+          policyReasons: step2Policy.reasonCodes,
+          modelRecommendation: step2Model.recommendation,
+          modelValid: step2Model.valid,
+          modelValidationError: step2Model.validationError,
+          modelIncidentStatus: step2Model.parsed?.incidentStatus ?? null,
+          modelClearedScope: step2Model.parsed?.clearedScope ?? null,
+          modelCitations: step2Model.parsed?.supportingText ?? [],
+          modelLatencyMs: step2Model.latencyMs,
+        },
+      };
+    }
+
     const conversion = convertHbarAmount(FIXED_SMOKE_INPUT_HBAR);
     const client =
       options.liveQuote && options.beforeAccountStatus && options.liveSimulation
@@ -306,17 +372,14 @@ export async function runAgentDemoCli(
 
     if (!args.execute) {
       const readyForApproval =
-        step1Policy.privateOutcome === 'HOLD' &&
-        step1Model.recommendation === 'HOLD' &&
-        step2Policy.privateOutcome === 'ELIGIBLE_UNDER_POLICY' &&
-        step2Model.valid &&
-        step2Model.recommendation === 'EXECUTE' &&
+        blockedStep === null &&
         simulation.succeeded &&
         estimatedFeeWithinCeiling;
 
       return {
         mode: 'AGENT_DEMO_DRY_RUN',
         status: readyForApproval ? 'READY_FOR_APPROVAL' : 'BLOCKED',
+        ...(blockedStep ? { blockedStep, blockedReason } : {}),
         provenanceLabel: DEMO_PROVENANCE_LABEL,
         provenanceDisclaimer: DEMO_PROVENANCE_DISCLAIMER,
         sqliteDbPath: dbPath,
@@ -331,6 +394,7 @@ export async function runAgentDemoCli(
           policyReasons: step1Policy.reasonCodes,
           modelRecommendation: step1Model.recommendation,
           modelValid: step1Model.valid,
+          modelValidationError: step1Model.validationError,
           modelCitations: step1Model.parsed?.supportingText ?? [],
           modelLatencyMs: step1Model.latencyMs,
           signingCalls: 0,
@@ -341,6 +405,7 @@ export async function runAgentDemoCli(
           policyReasons: step2Policy.reasonCodes,
           modelRecommendation: step2Model.recommendation,
           modelValid: step2Model.valid,
+          modelValidationError: step2Model.validationError,
           modelIncidentStatus: step2Model.parsed?.incidentStatus ?? null,
           modelClearedScope: step2Model.parsed?.clearedScope ?? null,
           modelCitations: step2Model.parsed?.supportingText ?? [],
