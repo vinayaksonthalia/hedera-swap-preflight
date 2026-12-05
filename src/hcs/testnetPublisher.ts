@@ -460,9 +460,15 @@ export class OneShotHcsOrchestrator {
         let sequenceNumber = reconciled.sequenceNumber;
         let consensusTimestamp = reconciled.consensusTimestamp ?? null;
 
-        if (reconciled.status === 'CONFIRMED' && sequenceNumber === undefined) {
+        if (reconciled.status === 'CONFIRMED') {
           const topicMsgs = await this.adapter.fetchTopicMessages(topicId);
           const matched = topicMsgs.find((entry) => {
+            if (
+              sequenceNumber !== undefined &&
+              entry.sequenceNumber === sequenceNumber
+            ) {
+              return true;
+            }
             if (!entry.decodedJson) return false;
             try {
               const parsed = JSON.parse(entry.decodedJson) as {
@@ -473,9 +479,48 @@ export class OneShotHcsOrchestrator {
               return false;
             }
           });
+
           if (matched) {
+            if (matched.decodedJson === null) {
+              const error =
+                'PAYLOAD_SHA256_MISMATCH: decoded Mirror Node message is missing or invalid UTF-8';
+              this.store.markMessageUncertain({
+                recordId: record.recordId,
+                error,
+                nowMs,
+              });
+              return {
+                status: 'RECONCILIATION_REQUIRED',
+                reason: error,
+                topic,
+                messages: this.store.listMessages(topicId),
+              };
+            }
+
+            const decodedSha256 = crypto
+              .createHash('sha256')
+              .update(matched.decodedJson, 'utf8')
+              .digest('hex');
+
+            if (decodedSha256 !== msg.payloadSha256) {
+              const error =
+                'PAYLOAD_SHA256_MISMATCH: decoded Mirror Node message hash does not match stored payloadSha256';
+              this.store.markMessageUncertain({
+                recordId: record.recordId,
+                error,
+                nowMs,
+              });
+              return {
+                status: 'RECONCILIATION_REQUIRED',
+                reason: error,
+                topic,
+                messages: this.store.listMessages(topicId),
+              };
+            }
+
             sequenceNumber = matched.sequenceNumber;
-            consensusTimestamp = matched.consensusTimestamp || consensusTimestamp;
+            consensusTimestamp =
+              matched.consensusTimestamp || consensusTimestamp;
           }
         }
 

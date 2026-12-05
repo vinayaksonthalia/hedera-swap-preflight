@@ -269,4 +269,86 @@ describe('Restart-safe HCS publisher & preview CLI (offline)', () => {
     assert.equal(res.status, 'FEE_CEILING_EXCEEDED');
     assert.equal(anyNetworkCall, 0);
   });
+
+  it('stops with RECONCILIATION_REQUIRED and leaves message UNCERTAIN if decoded Mirror Node SHA-256 mismatches stored payloadSha256', async () => {
+    const records = buildGate4RetrospectiveAuditRecords();
+    const holdJson = serializeAllowlistedAuditRecord(records[0]);
+    const holdSha256 = crypto
+      .createHash('sha256')
+      .update(holdJson, 'utf8')
+      .digest('hex');
+
+    const store = new HcsAuditStore(dbPath);
+    store.markTopicCreateAttempted({
+      runKey: HCS_AUDIT_RUN_KEY,
+      txId: '0.0.11745810@1.0',
+      nowMs: 1000,
+    });
+    store.markTopicCreated({
+      runKey: HCS_AUDIT_RUN_KEY,
+      txId: '0.0.11745810@1.0',
+      topicId: '0.0.888888',
+      nowMs: 1100,
+    });
+    store.markMessageSubmitAttempted({
+      recordId: records[0].recordId,
+      topicId: '0.0.888888',
+      txId: '0.0.11745810@2.0',
+      payloadSha256: holdSha256,
+      nowMs: 1200,
+    });
+    store.close();
+
+    // Tampered/different payload with the same recordId
+    const tamperedJson = JSON.stringify({
+      ...records[0],
+      policyReason: 'TAMPERED_OR_DIFFERENT_REASON',
+    });
+
+    let submitCalls = 0;
+    const mismatchAdapter: HcsNetworkAdapter = {
+      generateTransactionId: () => '0.0.11745810@3.0',
+      async createTopic() {
+        throw new Error('Must not create topic');
+      },
+      async submitMessage() {
+        submitCalls += 1;
+        return { status: 'PUBLISHED', sequenceNumber: 99 };
+      },
+      async reconcileTransaction() {
+        return {
+          status: 'CONFIRMED',
+          sequenceNumber: 1,
+          consensusTimestamp: '1796500001.000',
+        };
+      },
+      async fetchTopicMessages() {
+        return [
+          {
+            sequenceNumber: 1,
+            consensusTimestamp: '1796500001.000',
+            messageBase64: Buffer.from(tamperedJson, 'utf8').toString('base64'),
+            decodedJson: tamperedJson,
+          },
+        ];
+      },
+    };
+
+    const res = await runPublishHcsCli({
+      argv: ['--publish', '--confirm-hcs-publish', '--fee-ceiling-hbar', '0.5'],
+      dbPath,
+      adapter: mismatchAdapter,
+      nowMs: 2000,
+    });
+
+    assert.equal(res.status, 'RECONCILIATION_REQUIRED');
+    assert.match(String(res.reason ?? ''), /PAYLOAD_SHA256_MISMATCH/);
+    assert.equal(submitCalls, 0);
+
+    const verifyStore = new HcsAuditStore(dbPath);
+    const holdMsg = verifyStore.getMessage(records[0].recordId);
+    verifyStore.close();
+    assert.equal(holdMsg?.state, 'UNCERTAIN');
+    assert.match(holdMsg?.lastError ?? '', /PAYLOAD_SHA256_MISMATCH/);
+  });
 });
