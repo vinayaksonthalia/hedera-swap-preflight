@@ -9,7 +9,8 @@
     "build": "tsc",
     "test": "tsx --test test/*.test.ts",
     "preflight": "NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem tsx src/cli/index.ts",
-    "benchmark:gate3": "tsx src/cli/benchmark.ts"
+    "benchmark:gate3": "tsx src/cli/benchmark.ts",
+    "agent-demo": "NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem tsx src/cli/agentDemo.ts"
   },
   "dependencies": {
     "viem": "^2.23.0"
