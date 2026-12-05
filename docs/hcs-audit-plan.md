@@ -99,3 +99,29 @@
    - Inspect public topic view at `https://hashscan.io/testnet/topic/{topicId}`.
 
 > **Note on Deferred Shared Files**: `package.json` (which would hold `@hashgraph/sdk` if used for live HCS publication later) and `README.md` were intentionally left untouched in this pass to avoid colliding with concurrent UI work.
+
+---
+
+## 4. Restart-Safe Store, One-Shot Publish CLI (`npm run hcs-audit`) & Offline Tests
+
+- **Restart-Safe SQLite Store (`src/hcs/auditStore.ts` — `HcsAuditStore`)**:
+  - Uses `node:sqlite` (`DatabaseSync`, WAL mode, `BEGIN IMMEDIATE`) on a separate `.hcs-audit.sqlite` DB (never touching `.agent-demo.sqlite`).
+  - Tracks `hcs_topics` (`NOT_CREATED` | `CREATE_ATTEMPTED` | `CREATED` | `UNCERTAIN`) and `hcs_messages` (`NOT_SENT` | `SUBMIT_ATTEMPTED` | `PUBLISHED` | `UNCERTAIN`), persisting `txId` and `CREATE_ATTEMPTED` / `SUBMIT_ATTEMPTED` **before** calling any network submitter.
+- **Testnet Publisher & Orchestrator (`src/hcs/testnetPublisher.ts` — `HederaTestnetHcsAdapter`, `OneShotHcsOrchestrator`)**:
+  - Enforces `feeCeilingHbar` (`0.5 HBAR`) before any write.
+  - Reconciles `CREATE_ATTEMPTED`/`UNCERTAIN` and `SUBMIT_ATTEMPTED`/`UNCERTAIN` via Mirror Node first, stopping with `RECONCILIATION_REQUIRED` if still unknown/pending (never creating a second topic or submitting a duplicate message).
+  - Supports partial completion (if `HOLD` is `PUBLISHED` and `EXECUTE` is `NOT_SENT`, publishes only `EXECUTE` to the existing `topicId`).
+- **One-Shot Publish CLI (`src/cli/publishHcs.ts`, `npm run hcs-audit`)**:
+  - Defaults to `--preview` (`networkWrites: 0`); `--publish --confirm-hcs-publish --fee-ceiling-hbar 0.5` refuses without `--confirm-hcs-publish`.
+  - **Observed `--preview` (`npm run hcs-audit`)**:
+    - Funding account: `0.0.11745810` (`7.89183037 HBAR`)
+    - Topic permissions: `adminKey: "none (immutable)"`, `submitKey: "0.0.11745810 ECDSA public key"`
+    - Payload byte sizes: `hcs-audit-gate4-demo-01-step1-hold` (`734` UTF-8 bytes, `txHash: null`), `hcs-audit-gate4-demo-01-step2-execute` (`809` UTF-8 bytes, `txHash: "0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb"`)
+    - Fee estimate & cap: `0.052–0.21 HBAR` est (`TopicCreateTransaction` `0.05–0.20`, `2 × TopicMessageSubmitTransaction` `0.002–0.01`), SDK caps `0.25` + `0.05`/msg, `feeCeilingHbar: "0.5 HBAR"`
+    - `.hcs-audit.sqlite` state: `topicState: "NOT_CREATED"`, both messages `NOT_SENT`
+- **Offline Reconciliation & Partial-Completion Tests (`test/hcs-publisher.test.ts` — 4/4 Passed)**:
+  1. `--preview outputs exact payloads, byte sizes, funding account, permissions, fee cap, and 0 network writes` — **PASS**
+  2. `reconciles unresolved topic CREATE_ATTEMPTED -> CREATED or stops with RECONCILIATION_REQUIRED` — **PASS**
+  3. `reconciles unresolved message SUBMIT_ATTEMPTED and handles partial completion (HOLD published, EXECUTE not sent)` — **PASS**
+  4. `enforces feeCeilingHbar before any topic creation or message submission` — **PASS**
+- **Full Check**: `npm run build` (`0`), `npm run typecheck` (`0`), `npm test` (**69/69 passed across 15 suites**).

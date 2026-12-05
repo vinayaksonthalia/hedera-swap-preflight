@@ -296,3 +296,22 @@
   - `DEMO_ADAPTED_REPLAY` Step 2 example -> Groq `EXECUTE` + verbatim citation + `ELIGIBLE_UNDER_POLICY`.
   - Simulated Groq failure (`GROQ_RATE_LIMIT` HTTP 429) -> Retry banner & `Retry Evaluation` button, fail-closed to `HOLD`.
   - Verified Gate 4 Execution Panel -> HashScan link (`0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb`), `0.1 HBAR -> +5.554399 SAUCE`, `0.26327661 HBAR` fee, and `ALREADY_CONFIRMED` duplicate check.
+
+---
+
+## 2026-12-06 — Restart-Safe HCS Audit Store & One-Shot Publish CLI
+
+### Changed / Created Files
+- `src/hcs/auditStore.ts`: `HcsAuditStore` (`node:sqlite` `DatabaseSync`, WAL, `BEGIN IMMEDIATE`) on `.hcs-audit.sqlite` tracking `hcs_topics` and `hcs_messages`, persisting `txId` and `CREATE_ATTEMPTED` / `SUBMIT_ATTEMPTED` before any network call.
+- `src/hcs/testnetPublisher.ts`: `HcsNetworkAdapter`, `HederaTestnetHcsAdapter` (`@hashgraph/sdk`, `adminKey` omitted, `submitKey: operatorPublicKey`), and `OneShotHcsOrchestrator` (reconciles unresolved `txId`s, stops with `RECONCILIATION_REQUIRED` if unknown, supports partial completion, enforces `feeCeilingHbar`).
+- `src/cli/publishHcs.ts` & `package.json` (`"hcs-audit"`): One-shot CLI defaulting to read-only `--preview` (`networkWrites: 0`), gating `--publish --confirm-hcs-publish --fee-ceiling-hbar 0.5`.
+- `test/hcs-publisher.test.ts`: 4/4 offline tests (`--preview`, topic `CREATE_ATTEMPTED` reconciliation, message `SUBMIT_ATTEMPTED` reconciliation & partial completion, `FEE_CEILING_EXCEEDED`).
+
+### Commands & Results
+- `npm run build` (`tsc`): Exited `0`.
+- `npm run typecheck` (`tsc --noEmit`): Exited `0`.
+- `npm test` (offline): **69/69 passed** across **15 suites** (0 failed, 0 skipped).
+- `npm run hcs-audit` (`--preview`, `networkWrites: 0`):
+  - Funding account `0.0.11745810` (`7.89183037 HBAR`), `adminKey: "none (immutable)"`, `submitKey: "0.0.11745810 ECDSA public key"`.
+  - Payloads: `hcs-audit-gate4-demo-01-step1-hold` (`734` UTF-8 bytes), `hcs-audit-gate4-demo-01-step2-execute` (`809` UTF-8 bytes).
+  - Fee estimate `0.052–0.21 HBAR` within `feeCeilingHbar: "0.5 HBAR"`, `.hcs-audit.sqlite` `NOT_CREATED` / `NOT_SENT`.
