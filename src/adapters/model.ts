@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { AdvisoryNotice, RouteIdentity } from '../preflight/types.js';
 
 export interface ModelAdvisoryOutput {
@@ -35,6 +37,175 @@ export class ModelTimeoutError extends Error {
   constructor(timeoutMs: number) {
     super(`Model transport timed out after ${timeoutMs}ms`);
     this.name = 'ModelTimeoutError';
+  }
+}
+
+export type GroqErrorCode =
+  | 'GROQ_API_KEY_MISSING'
+  | 'GROQ_RATE_LIMIT'
+  | 'GROQ_API_ERROR';
+
+export class GroqTransportError extends Error {
+  readonly code: GroqErrorCode;
+
+  constructor(code: GroqErrorCode, message: string) {
+    super(`${code}: ${message}`);
+    this.name = 'GroqTransportError';
+    this.code = code;
+  }
+}
+
+function loadGroqApiKeyFromEnv(
+  dotEnvPath: string = path.resolve(process.cwd(), '.env')
+): string | null {
+  const fromProc = process.env.GROQ_API_KEY?.trim();
+  if (fromProc) return fromProc;
+
+  if (!fs.existsSync(dotEnvPath)) {
+    return null;
+  }
+  const content = fs.readFileSync(dotEnvPath, 'utf8');
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eqIdx = line.indexOf('=');
+    if (eqIdx <= 0) continue;
+    if (line.slice(0, eqIdx).trim() === 'GROQ_API_KEY') {
+      const val = line.slice(eqIdx + 1).trim().replace(/^['"]|['"]$/g, '');
+      return val || null;
+    }
+  }
+  return null;
+}
+
+export const GROQ_DEFAULT_ENDPOINT =
+  'https://api.groq.com/openai/v1/chat/completions';
+export const GROQ_DEFAULT_MODEL = 'openai/gpt-oss-20b';
+
+export const ADVISORY_RESPONSE_FORMAT = {
+  type: 'json_schema',
+  json_schema: {
+    name: 'advisory_evaluation',
+    strict: true,
+    schema: {
+      type: 'object',
+      additionalProperties: false,
+      required: [
+        'recommendation',
+        'relevantNoticeIds',
+        'affectedRoute',
+        'incidentStatus',
+        'clearedScope',
+        'supportingText',
+      ],
+      properties: {
+        recommendation: { type: 'string', enum: ['HOLD', 'EXECUTE'] },
+        relevantNoticeIds: { type: 'array', items: { type: 'string' } },
+        affectedRoute: { type: ['string', 'null'] },
+        incidentStatus: { type: 'string' },
+        clearedScope: { type: ['string', 'null'] },
+        supportingText: { type: 'array', items: { type: 'string' } },
+      },
+    },
+  },
+} as const;
+
+export class GroqModelTransport implements ModelTransport {
+  private readonly endpoint: string;
+  private readonly model: string;
+  private readonly apiKeyOverride: string | null | undefined;
+  private readonly fetchImpl: typeof fetch;
+  private readonly dotEnvPath?: string;
+
+  constructor(options?: {
+    endpoint?: string;
+    model?: string;
+    apiKey?: string | null;
+    fetchImpl?: typeof fetch;
+    dotEnvPath?: string;
+  }) {
+    this.endpoint = options?.endpoint ?? GROQ_DEFAULT_ENDPOINT;
+    this.model = options?.model ?? GROQ_DEFAULT_MODEL;
+    this.apiKeyOverride = options?.apiKey;
+    this.fetchImpl = options?.fetchImpl ?? fetch;
+    this.dotEnvPath = options?.dotEnvPath;
+  }
+
+  async complete(
+    systemPrompt: string,
+    userPrompt: string,
+    timeoutMs: number
+  ): Promise<string> {
+    const apiKey =
+      this.apiKeyOverride !== undefined
+        ? this.apiKeyOverride
+        : loadGroqApiKeyFromEnv(this.dotEnvPath);
+
+    if (!apiKey || !apiKey.trim()) {
+      throw new GroqTransportError(
+        'GROQ_API_KEY_MISSING',
+        'Missing GROQ_API_KEY in environment or .env'
+      );
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const response = await this.fetchImpl(this.endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey.trim()}`,
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: this.model,
+          reasoning_effort: 'low',
+          temperature: 0,
+          response_format: ADVISORY_RESPONSE_FORMAT,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+      });
+
+      if (response.status === 429) {
+        throw new GroqTransportError(
+          'GROQ_RATE_LIMIT',
+          'Groq API rate limit exceeded (HTTP 429)'
+        );
+      }
+
+      if (!response.ok) {
+        throw new GroqTransportError(
+          'GROQ_API_ERROR',
+          `Groq API returned HTTP ${response.status} ${response.statusText}`
+        );
+      }
+
+      const data = (await response.json()) as {
+        choices?: Array<{
+          message?: { content?: string | null };
+        }>;
+      };
+      const content = data.choices?.[0]?.message?.content;
+      if (typeof content !== 'string') {
+        throw new GroqTransportError(
+          'GROQ_API_ERROR',
+          'Groq response missing choices[0].message.content string'
+        );
+      }
+      return content;
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new ModelTimeoutError(timeoutMs);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 

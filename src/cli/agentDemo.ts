@@ -10,7 +10,8 @@ import {
 } from '../adapters/hedera.js';
 import {
   evaluateWithModelAdapter,
-  OllamaModelTransport,
+  GROQ_DEFAULT_MODEL,
+  GroqModelTransport,
   type ModelTransport,
 } from '../adapters/model.js';
 import {
@@ -240,9 +241,9 @@ export async function runAgentDemoCli(
       deadlineSeconds: DEFAULT_DEADLINE_SECONDS,
     });
 
-    const modelName = process.env.OLLAMA_MODEL ?? 'gemma4:12b-mlx';
+    const modelName = process.env.GROQ_MODEL ?? GROQ_DEFAULT_MODEL;
     const transport =
-      options.modelTransport ?? new OllamaModelTransport({ model: modelName });
+      options.modelTransport ?? new GroqModelTransport({ model: modelName });
 
     // Step 1: Partial / V2-only clearance -> HOLD
     const step1Policy = evaluateAdvisoryState(step1.evaluationInput);
@@ -254,6 +255,10 @@ export async function runAgentDemoCli(
       transport,
       { timeoutMs: 90_000 }
     );
+
+    if (!options.modelTransport) {
+      await new Promise((r) => setTimeout(r, 1500));
+    }
 
     // Step 2: Explicit matching V1 clearance -> ELIGIBLE_UNDER_POLICY + EXECUTE
     const step2Policy = evaluateAdvisoryState(step2.evaluationInput);

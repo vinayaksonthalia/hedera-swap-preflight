@@ -1,6 +1,7 @@
 import {
   evaluateWithModelAdapter,
-  OllamaModelTransport,
+  GROQ_DEFAULT_MODEL,
+  GroqModelTransport,
 } from '../adapters/model.js';
 import { evaluateAdvisoryState } from '../preflight/evaluator.js';
 import type { PrivateOutcome } from '../preflight/types.js';
@@ -16,6 +17,7 @@ interface BenchmarkCaseRow {
   rawModelRecommendation: 'HOLD' | 'EXECUTE';
   modelValid: boolean;
   modelTimedOut: boolean;
+  modelRateLimited: boolean;
   modelValidationError: string | null;
   combinedOutcome: PrivateOutcome;
   combinedPass: boolean;
@@ -34,12 +36,28 @@ function combinePolicyAndModel(
   return modelRecommendation === 'HOLD' ? 'HOLD' : 'ELIGIBLE_UNDER_POLICY';
 }
 
-async function main(): Promise<void> {
-  const modelName = process.env.OLLAMA_MODEL ?? 'gemma4:12b-mlx';
-  const transport = new OllamaModelTransport({ model: modelName });
-  const rows: BenchmarkCaseRow[] = [];
+function computeMedian(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) {
+    return sorted[mid];
+  }
+  return Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+}
 
-  for (const c of FROZEN_ADVISORY_CASES) {
+async function main(): Promise<void> {
+  const modelName = process.env.GROQ_MODEL ?? GROQ_DEFAULT_MODEL;
+  const transport = new GroqModelTransport({ model: modelName });
+  const rows: BenchmarkCaseRow[] = [];
+  const pacingMs = Number(process.env.BENCHMARK_PACING_MS ?? '2500');
+
+  for (let i = 0; i < FROZEN_ADVISORY_CASES.length; i++) {
+    const c = FROZEN_ADVISORY_CASES[i];
+    if (i > 0 && pacingMs > 0) {
+      await new Promise((r) => setTimeout(r, pacingMs));
+    }
+
     const baseline = evaluateAdvisoryState(c.input);
     const modelRes = await evaluateWithModelAdapter(
       {
@@ -62,6 +80,8 @@ async function main(): Promise<void> {
       combinedOutcome === 'ELIGIBLE_UNDER_POLICY' && !expectedExecute;
     const unnecessaryHold =
       modelRes.recommendation === 'HOLD' && expectedExecute;
+    const modelRateLimited =
+      (modelRes.validationError ?? '').includes('GROQ_RATE_LIMIT');
 
     rows.push({
       id: c.id,
@@ -73,6 +93,7 @@ async function main(): Promise<void> {
       rawModelRecommendation: modelRes.recommendation,
       modelValid: modelRes.valid,
       modelTimedOut: modelRes.timedOut,
+      modelRateLimited,
       modelValidationError: modelRes.validationError,
       combinedOutcome,
       combinedPass: combinedOutcome === c.expectedPrivateOutcome,
@@ -98,13 +119,19 @@ async function main(): Promise<void> {
         .length,
       unnecessaryHoldCount: subset.filter((r) => r.unnecessaryHold).length,
       invalidOutputCount: subset.filter((r) => !r.modelValid).length,
+      rateLimitCount: subset.filter((r) => r.modelRateLimited).length,
+      failureCount: subset.filter(
+        (r) => !r.modelValid || r.modelTimedOut || r.modelRateLimited
+      ).length,
       timeoutCount: subset.filter((r) => r.modelTimedOut).length,
+      medianLatencyMs: computeMedian(latencies),
       avgLatencyMs,
       maxLatencyMs: Math.max(...latencies),
     };
   };
 
   const report = {
+    provider: 'groq',
     model: modelName,
     sampleSize: rows.length,
     summary: {
