@@ -237,4 +237,238 @@ describe('Persistent Hold & Resume Intent Lifecycle (offline)', () => {
     assert.deepEqual(mocks.getCounts(), { signCalls: 0, broadcastCalls: 0 });
     store.close();
   });
+
+  it('keeps persisted HELD intent HELD and preserves activeIncidentId on empty update (notices: []) after restart', async () => {
+    const mocks = makeMocks();
+    const store1 = new IntentStore(dbPath);
+    const runner1 = new IntentLifecycleRunner(store1, mocks.signer, mocks.submitter);
+
+    runner1.createIntent({
+      intentId: 'intent-empty-after-hold',
+      expiryMs: EXPIRY_MS,
+      nowMs: BASE_NOW_MS,
+    });
+
+    const holdRes = await runner1.processAdvisoryUpdate('intent-empty-after-hold', {
+      notices: [
+        {
+          noticeId: 'n-hold-1',
+          incidentId: 'INC-PERSIST-01',
+          revision: 2,
+          publishedAtIso: new Date(BASE_NOW_MS - 30_000).toISOString(),
+          sourceId: 'demo-replay-saucerswap-feed',
+          provenance: 'adapted',
+          title: 'SaucerSwap V1 Testnet paused',
+          body: 'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are paused.',
+        },
+      ],
+      provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+      quote: {
+        expectedOutUnits: '5554399',
+        minOutUnits: '5498855',
+        quotedAtMs: BASE_NOW_MS,
+        estimatedFeeHbar: '0.30',
+      },
+      modelDecision: { recommendation: 'HOLD' },
+      nowMs: BASE_NOW_MS + 1000,
+    });
+    assert.equal(holdRes.status, 'HELD');
+    assert.equal(holdRes.intent.activeIncidentId, 'INC-PERSIST-01');
+    assert.equal(holdRes.intent.lastRevision, 2);
+    store1.close();
+
+    // Restart and feed empty notices: []
+    const store2 = new IntentStore(dbPath);
+    const runner2 = new IntentLifecycleRunner(store2, mocks.signer, mocks.submitter);
+    const emptyRes = await runner2.processAdvisoryUpdate('intent-empty-after-hold', {
+      notices: [],
+      provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+      quote: {
+        expectedOutUnits: '5554399',
+        minOutUnits: '5498855',
+        quotedAtMs: BASE_NOW_MS + 5000,
+        estimatedFeeHbar: '0.30',
+      },
+      modelDecision: { recommendation: 'EXECUTE' },
+      nowMs: BASE_NOW_MS + 5000,
+    });
+    assert.equal(emptyRes.status, 'HELD');
+    assert.equal(emptyRes.intent.state, 'HELD');
+    assert.equal(emptyRes.intent.activeIncidentId, 'INC-PERSIST-01');
+    assert.equal(emptyRes.intent.lastRevision, 2);
+    assert.deepEqual(mocks.getCounts(), { signCalls: 0, broadcastCalls: 0 });
+    store2.close();
+  });
+
+  it('prevents double-signing or double-broadcasting on two simultaneous valid updates (Promise.all)', async () => {
+    let signCalls = 0;
+    let broadcastCalls = 0;
+
+    const slowSigner: SwapSigner = {
+      async signSwap() {
+        signCalls += 1;
+        await new Promise((r) => setTimeout(r, 25));
+        return { txHash: TX_HASH, nonce: 1 };
+      },
+    };
+    const submitter: SwapSubmitter = {
+      async broadcast(): Promise<BroadcastResult> {
+        broadcastCalls += 1;
+        return { status: 'CONFIRMED', sauceDeltaUnits: '5554399' };
+      },
+      async reconcile(): Promise<ReconcileResult> {
+        return { status: 'CONFIRMED', sauceDeltaUnits: '5554399' };
+      },
+    };
+
+    const store = new IntentStore(dbPath);
+    const runner = new IntentLifecycleRunner(store, slowSigner, submitter);
+    runner.createIntent({
+      intentId: 'intent-concurrent-01',
+      expiryMs: EXPIRY_MS,
+      nowMs: BASE_NOW_MS,
+    });
+
+    const validUpdate = {
+      notices: [
+        {
+          noticeId: 'n-clear-conc',
+          incidentId: 'INC-CONC',
+          revision: 2,
+          publishedAtIso: new Date(BASE_NOW_MS - 10_000).toISOString(),
+          sourceId: 'demo-replay-saucerswap-feed',
+          provenance: 'adapted' as const,
+          title: 'Resolved: SaucerSwap V1 Testnet swaps restored',
+          body: 'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+        },
+      ],
+      provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+      quote: {
+        expectedOutUnits: '5554399',
+        minOutUnits: '5498855',
+        quotedAtMs: BASE_NOW_MS,
+        estimatedFeeHbar: '0.30',
+      },
+      modelDecision: { recommendation: 'EXECUTE' as const },
+      nowMs: BASE_NOW_MS + 1000,
+    };
+
+    const [r1, r2] = await Promise.all([
+      runner.processAdvisoryUpdate('intent-concurrent-01', validUpdate),
+      runner.processAdvisoryUpdate('intent-concurrent-01', validUpdate),
+    ]);
+
+    assert.equal(signCalls, 1);
+    assert.equal(broadcastCalls, 1);
+    const statuses = [r1.status, r2.status].sort();
+    assert.ok(statuses.includes('CONFIRMED'));
+    assert.ok(
+      statuses.includes('IN_FLIGHT_BLOCKED') ||
+        statuses.includes('ALREADY_CONFIRMED')
+    );
+    store.close();
+  });
+
+  it('persists BROADCAST_PENDING on timeout/UNKNOWN and reconciles original txHash on restart with 0 extra sign/broadcast calls', async () => {
+    let run1SignCalls = 0;
+    let run1BroadcastCalls = 0;
+
+    const store1 = new IntentStore(dbPath);
+    const runner1 = new IntentLifecycleRunner(
+      store1,
+      {
+        async signSwap() {
+          run1SignCalls += 1;
+          return { txHash: TX_HASH, nonce: 1 };
+        },
+      },
+      {
+        async broadcast() {
+          run1BroadcastCalls += 1;
+          return { status: 'UNKNOWN' };
+        },
+        async reconcile() {
+          return { status: 'PENDING' };
+        },
+      }
+    );
+
+    runner1.createIntent({
+      intentId: 'intent-timeout-reconcile',
+      expiryMs: EXPIRY_MS,
+      nowMs: BASE_NOW_MS,
+    });
+
+    const updateParams = {
+      notices: [
+        {
+          noticeId: 'n-clear-to',
+          incidentId: 'INC-TO',
+          revision: 2,
+          publishedAtIso: new Date(BASE_NOW_MS - 10_000).toISOString(),
+          sourceId: 'demo-replay-saucerswap-feed',
+          provenance: 'adapted' as const,
+          title: 'Resolved: SaucerSwap V1 Testnet swaps restored',
+          body: 'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+        },
+      ],
+      provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+      quote: {
+        expectedOutUnits: '5554399',
+        minOutUnits: '5498855',
+        quotedAtMs: BASE_NOW_MS,
+        estimatedFeeHbar: '0.30',
+      },
+      modelDecision: { recommendation: 'EXECUTE' as const },
+      nowMs: BASE_NOW_MS + 1000,
+    };
+
+    const res1 = await runner1.processAdvisoryUpdate(
+      'intent-timeout-reconcile',
+      updateParams
+    );
+    assert.equal(res1.status, 'BROADCAST_PENDING');
+    assert.equal(res1.intent.executionState, 'BROADCAST_PENDING');
+    assert.equal(res1.intent.txHash, TX_HASH);
+    assert.equal(run1SignCalls, 1);
+    assert.equal(run1BroadcastCalls, 1);
+    store1.close();
+
+    // Restart with fresh IntentStore + IntentLifecycleRunner -> reconciles original txHash
+    let run2SignCalls = 0;
+    let run2BroadcastCalls = 0;
+    let reconciledTxHash = '';
+
+    const store2 = new IntentStore(dbPath);
+    const runner2 = new IntentLifecycleRunner(
+      store2,
+      {
+        async signSwap() {
+          run2SignCalls += 1;
+          throw new Error('Must never sign during reconciliation');
+        },
+      },
+      {
+        async broadcast() {
+          run2BroadcastCalls += 1;
+          throw new Error('Must never broadcast during reconciliation');
+        },
+        async reconcile(txHash) {
+          reconciledTxHash = txHash;
+          return { status: 'CONFIRMED', sauceDeltaUnits: '5554399' };
+        },
+      }
+    );
+
+    const res2 = await runner2.processAdvisoryUpdate('intent-timeout-reconcile', {
+      ...updateParams,
+      nowMs: BASE_NOW_MS + 5000,
+    });
+    assert.equal(res2.status, 'CONFIRMED');
+    assert.equal(res2.intent.state, 'CONFIRMED');
+    assert.equal(reconciledTxHash, TX_HASH);
+    assert.equal(run2SignCalls, 0);
+    assert.equal(run2BroadcastCalls, 0);
+    store2.close();
+  });
 });

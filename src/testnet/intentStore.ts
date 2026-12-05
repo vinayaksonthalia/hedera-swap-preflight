@@ -15,6 +15,15 @@ export const DEFAULT_INTENT_DB_PATH = '.intent-lifecycle.sqlite';
 
 export type IntentState = 'CREATED' | 'HELD' | 'CONFIRMED' | 'EXPIRED';
 
+export type IntentExecutionState =
+  | 'IDLE'
+  | 'CLAIMED'
+  | 'SIGNED_NOT_SENT'
+  | 'BROADCAST_ATTEMPTED'
+  | 'BROADCAST_PENDING'
+  | 'CONFIRMED'
+  | 'FAILED';
+
 export interface IntentRecord {
   intentId: string;
   route: RouteIdentity;
@@ -23,6 +32,7 @@ export interface IntentRecord {
   feeLimitHbar: string;
   expiryMs: number;
   state: IntentState;
+  executionState: IntentExecutionState;
   activeIncidentId: string | null;
   lastRevision: number | null;
   policyReasons: string[];
@@ -53,6 +63,7 @@ interface RawIntentRow {
   fee_limit_hbar: string;
   expiry_ms: number;
   state: IntentState;
+  execution_state: IntentExecutionState;
   active_incident_id: string | null;
   last_revision: number | null;
   policy_reasons_json: string;
@@ -84,6 +95,7 @@ function mapIntentRow(row: RawIntentRow): IntentRecord {
     feeLimitHbar: row.fee_limit_hbar,
     expiryMs: row.expiry_ms,
     state: row.state,
+    executionState: row.execution_state,
     activeIncidentId: row.active_incident_id,
     lastRevision: row.last_revision,
     policyReasons: JSON.parse(row.policy_reasons_json) as string[],
@@ -135,6 +147,15 @@ export class IntentStore {
           'CONFIRMED',
           'EXPIRED'
         )),
+        execution_state TEXT NOT NULL DEFAULT 'IDLE' CHECK(execution_state IN (
+          'IDLE',
+          'CLAIMED',
+          'SIGNED_NOT_SENT',
+          'BROADCAST_ATTEMPTED',
+          'BROADCAST_PENDING',
+          'CONFIRMED',
+          'FAILED'
+        )),
         active_incident_id TEXT,
         last_revision INTEGER,
         policy_reasons_json TEXT NOT NULL,
@@ -163,6 +184,15 @@ export class IntentStore {
         FOREIGN KEY (intent_id) REFERENCES intents(intent_id)
       );
     `);
+
+    const cols = this.db
+      .prepare('PRAGMA table_info(intents)')
+      .all() as unknown as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === 'execution_state')) {
+      this.db.exec(
+        "ALTER TABLE intents ADD COLUMN execution_state TEXT NOT NULL DEFAULT 'IDLE';"
+      );
+    }
   }
 
   private withImmediateTx<T>(fn: () => T): T {
@@ -208,9 +238,9 @@ export class IntentStore {
         .prepare(
           `INSERT INTO intents (
             intent_id, route_json, amount_hbar, recipient, fee_limit_hbar, expiry_ms,
-            state, active_incident_id, last_revision, policy_reasons_json,
+            state, execution_state, active_incident_id, last_revision, policy_reasons_json,
             tx_hash, nonce, created_at_ms, updated_at_ms
-          ) VALUES (?, ?, ?, ?, ?, ?, 'CREATED', NULL, NULL, '[]', NULL, NULL, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, 'CREATED', 'IDLE', NULL, NULL, '[]', NULL, NULL, ?, ?)`
         )
         .run(
           params.intentId,
@@ -256,6 +286,7 @@ export class IntentStore {
   transitionAndAppendTimeline(params: {
     intentId: string;
     state: IntentState;
+    executionState?: IntentExecutionState;
     activeIncidentId: string | null;
     lastRevision: number | null;
     reasons: string[];
@@ -280,16 +311,21 @@ export class IntentStore {
         params.txHash !== undefined ? params.txHash : existing.tx_hash;
       const nextNonce =
         params.nonce !== undefined ? params.nonce : existing.nonce;
+      const nextExecState =
+        params.executionState !== undefined
+          ? params.executionState
+          : existing.execution_state;
 
       this.db
         .prepare(
           `UPDATE intents
-           SET state = ?, active_incident_id = ?, last_revision = ?,
+           SET state = ?, execution_state = ?, active_incident_id = ?, last_revision = ?,
                policy_reasons_json = ?, tx_hash = ?, nonce = ?, updated_at_ms = ?
            WHERE intent_id = ?`
         )
         .run(
           params.state,
+          nextExecState,
           params.activeIncidentId,
           params.lastRevision,
           JSON.stringify(params.reasons),
@@ -325,6 +361,121 @@ export class IntentStore {
     });
   }
 
+  tryClaimExecution(
+    intentId: string,
+    nowMs: number = Date.now()
+  ): { claimed: true; intent: IntentRecord } | { claimed: false; intent: IntentRecord } {
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare('SELECT * FROM intents WHERE intent_id = ?')
+        .get(intentId) as unknown as RawIntentRow | undefined;
+      if (!existing) {
+        throw new Error(`Intent not found: ${intentId}`);
+      }
+
+      if (
+        existing.state === 'CONFIRMED' ||
+        existing.state === 'EXPIRED' ||
+        existing.execution_state !== 'IDLE'
+      ) {
+        return { claimed: false, intent: mapIntentRow(existing) };
+      }
+
+      this.db
+        .prepare(
+          `UPDATE intents
+           SET execution_state = 'CLAIMED', updated_at_ms = ?
+           WHERE intent_id = ?`
+        )
+        .run(nowMs, intentId);
+
+      const updated = this.db
+        .prepare('SELECT * FROM intents WHERE intent_id = ?')
+        .get(intentId) as unknown as RawIntentRow;
+      return { claimed: true, intent: mapIntentRow(updated) };
+    });
+  }
+
+  markExecutionSignedNotSent(params: {
+    intentId: string;
+    txHash: string;
+    nonce: number;
+    nowMs?: number;
+  }): IntentRecord {
+    const nowMs = params.nowMs ?? Date.now();
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare('SELECT * FROM intents WHERE intent_id = ?')
+        .get(params.intentId) as unknown as RawIntentRow | undefined;
+      if (!existing) {
+        throw new Error(`Intent not found: ${params.intentId}`);
+      }
+      if (existing.execution_state !== 'CLAIMED') {
+        throw new Error(
+          `Cannot mark ${params.intentId} SIGNED_NOT_SENT from execution_state ${existing.execution_state}`
+        );
+      }
+      this.db
+        .prepare(
+          `UPDATE intents
+           SET execution_state = 'SIGNED_NOT_SENT', tx_hash = ?, nonce = ?, updated_at_ms = ?
+           WHERE intent_id = ?`
+        )
+        .run(params.txHash, params.nonce, nowMs, params.intentId);
+      const updated = this.db
+        .prepare('SELECT * FROM intents WHERE intent_id = ?')
+        .get(params.intentId) as unknown as RawIntentRow;
+      return mapIntentRow(updated);
+    });
+  }
+
+  markExecutionBroadcastAttempted(params: {
+    intentId: string;
+    nowMs?: number;
+  }): IntentRecord {
+    const nowMs = params.nowMs ?? Date.now();
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare('SELECT * FROM intents WHERE intent_id = ?')
+        .get(params.intentId) as unknown as RawIntentRow | undefined;
+      if (!existing) {
+        throw new Error(`Intent not found: ${params.intentId}`);
+      }
+      if (existing.execution_state !== 'SIGNED_NOT_SENT') {
+        throw new Error(
+          `Cannot mark ${params.intentId} BROADCAST_ATTEMPTED from execution_state ${existing.execution_state}`
+        );
+      }
+      this.db
+        .prepare(
+          `UPDATE intents
+           SET execution_state = 'BROADCAST_ATTEMPTED', updated_at_ms = ?
+           WHERE intent_id = ?`
+        )
+        .run(nowMs, params.intentId);
+      const updated = this.db
+        .prepare('SELECT * FROM intents WHERE intent_id = ?')
+        .get(params.intentId) as unknown as RawIntentRow;
+      return mapIntentRow(updated);
+    });
+  }
+
+  releaseClaimToIdle(intentId: string, nowMs: number = Date.now()): IntentRecord {
+    return this.withImmediateTx(() => {
+      this.db
+        .prepare(
+          `UPDATE intents
+           SET execution_state = 'IDLE', updated_at_ms = ?
+           WHERE intent_id = ? AND execution_state = 'CLAIMED'`
+        )
+        .run(nowMs, intentId);
+      const updated = this.db
+        .prepare('SELECT * FROM intents WHERE intent_id = ?')
+        .get(intentId) as unknown as RawIntentRow;
+      return mapIntentRow(updated);
+    });
+  }
+
   close(): void {
     this.db.close();
   }
@@ -354,7 +505,9 @@ export type IntentStepStatus =
   | 'HELD'
   | 'CONFIRMED'
   | 'EXPIRED_BLOCKED'
-  | 'ALREADY_CONFIRMED';
+  | 'ALREADY_CONFIRMED'
+  | 'IN_FLIGHT_BLOCKED'
+  | 'BROADCAST_PENDING';
 
 export interface IntentStepResult {
   status: IntentStepStatus;
@@ -436,10 +589,14 @@ export class IntentLifecycleRunner {
       throw new Error(`Intent not found: ${intentId}`);
     }
 
-    if (intent.state === 'CONFIRMED') {
+    if (
+      intent.state === 'CONFIRMED' ||
+      intent.executionState === 'CONFIRMED'
+    ) {
       const updated = this.store.transitionAndAppendTimeline({
         intentId,
         state: 'CONFIRMED',
+        executionState: 'CONFIRMED',
         activeIncidentId: null,
         lastRevision: intent.lastRevision,
         reasons: ['ALREADY_CONFIRMED', 'DUPLICATE_REPLAY_IGNORED'],
@@ -453,6 +610,24 @@ export class IntentLifecycleRunner {
       return {
         status: 'ALREADY_CONFIRMED',
         intent: updated,
+        signingCalls: 0,
+        broadcastCalls: 0,
+        timeline: this.store.getTimeline(intentId),
+      };
+    }
+
+    if (
+      intent.executionState === 'SIGNED_NOT_SENT' ||
+      intent.executionState === 'BROADCAST_ATTEMPTED' ||
+      intent.executionState === 'BROADCAST_PENDING'
+    ) {
+      return this.reconcileExistingExecution(intent, params, nowMs);
+    }
+
+    if (intent.executionState === 'CLAIMED') {
+      return {
+        status: 'IN_FLIGHT_BLOCKED',
+        intent,
         signingCalls: 0,
         broadcastCalls: 0,
         timeline: this.store.getTimeline(intentId),
@@ -482,39 +657,99 @@ export class IntentLifecycleRunner {
       };
     }
 
+    // Persisted hold preservation: empty update on HELD intent keeps HELD & activeIncidentId.
+    if (
+      params.notices.length === 0 &&
+      (intent.state === 'HELD' || intent.activeIncidentId !== null)
+    ) {
+      const updated = this.store.transitionAndAppendTimeline({
+        intentId,
+        state: 'HELD',
+        activeIncidentId: intent.activeIncidentId,
+        lastRevision: intent.lastRevision,
+        reasons: ['PERSISTED_HOLD_EMPTY_UPDATE'],
+        stepLabel: params.stepLabel ?? 'PERSISTED_HOLD_PRESERVED',
+        provenanceLabel: params.provenanceLabel,
+        settlementMode: 'MOCK_SETTLEMENT',
+        signingCalls: 0,
+        broadcastCalls: 0,
+        nowMs,
+      });
+      return {
+        status: 'HELD',
+        intent: updated,
+        signingCalls: 0,
+        broadcastCalls: 0,
+        timeline: this.store.getTimeline(intentId),
+      };
+    }
+
+    const trustedSources = params.trustedSources ?? this.trustedSources;
     const evalResult = evaluateAdvisoryState({
       occurrenceKey: intent.intentId,
       evaluatedAtIso: new Date(nowMs).toISOString(),
       expiresAtIso: new Date(intent.expiryMs).toISOString(),
       staleAfterSeconds: params.staleAfterSeconds ?? this.staleAfterSeconds,
       route: intent.route,
-      trustedSources: params.trustedSources ?? this.trustedSources,
+      trustedSources,
       notices: params.notices,
     });
 
-    const activeIncidentId =
+    const trustedSet = new Set(trustedSources);
+    const incomingActiveIncidentId =
       evalResult.activeIncidentIds[0] ??
       evalResult.unresolvedIncidentIds[0] ??
       null;
-    const maxRevision =
-      params.notices.length > 0
-        ? Math.max(...params.notices.map((n) => n.revision))
+    const maxIncomingTrustedRev = params.notices
+      .filter((n) => trustedSet.has(n.sourceId))
+      .reduce<number | null>(
+        (acc, n) => (acc === null || n.revision > acc ? n.revision : acc),
+        null
+      );
+
+    // If an active incident was persisted on this held intent, it can ONLY clear
+    // via a trusted, newer (revision > intent.lastRevision) notice that explicitly clears it.
+    let persistedHoldBlockedReason: string | null = null;
+    if (intent.activeIncidentId !== null) {
+      const hasNewerTrustedClearance =
+        params.notices.some(
+          (n) =>
+            trustedSet.has(n.sourceId) &&
+            n.incidentId === intent.activeIncidentId &&
+            (intent.lastRevision === null || n.revision > intent.lastRevision)
+        ) && evalResult.clearedIncidentIds.includes(intent.activeIncidentId);
+
+      if (!hasNewerTrustedClearance) {
+        persistedHoldBlockedReason = 'PERSISTED_HOLD_NOT_CLEARED_BY_NEWER_TRUSTED_REVISION';
+      }
+    }
+
+    const preservedIncidentId =
+      incomingActiveIncidentId ?? intent.activeIncidentId;
+    const preservedRevision =
+      maxIncomingTrustedRev !== null &&
+      (intent.lastRevision === null || maxIncomingTrustedRev > intent.lastRevision)
+        ? maxIncomingTrustedRev
         : intent.lastRevision;
 
     if (
       evalResult.privateOutcome === 'HOLD' ||
       evalResult.privateOutcome === 'REVIEW' ||
-      params.modelDecision.recommendation === 'HOLD'
+      params.modelDecision.recommendation === 'HOLD' ||
+      persistedHoldBlockedReason !== null
     ) {
       const reasons = [...evalResult.reasonCodes];
       if (params.modelDecision.recommendation === 'HOLD') {
         reasons.push(params.modelDecision.reason ?? 'MODEL_HOLD');
       }
+      if (persistedHoldBlockedReason) {
+        reasons.push(persistedHoldBlockedReason);
+      }
       const updated = this.store.transitionAndAppendTimeline({
         intentId,
         state: 'HELD',
-        activeIncidentId,
-        lastRevision: maxRevision,
+        activeIncidentId: preservedIncidentId,
+        lastRevision: preservedRevision,
         reasons,
         stepLabel: params.stepLabel ?? 'ADVISORY_HOLD',
         provenanceLabel: params.provenanceLabel,
@@ -531,6 +766,9 @@ export class IntentLifecycleRunner {
         timeline: this.store.getTimeline(intentId),
       };
     }
+
+    const activeIncidentId = preservedIncidentId;
+    const maxRevision = preservedRevision;
 
     // Verify route, fresh quote, and fee ceiling before signing.
     try {
@@ -619,22 +857,150 @@ export class IntentLifecycleRunner {
       };
     }
 
+    // Atomic SQLite BEGIN IMMEDIATE claim before signing.
+    const claim = this.store.tryClaimExecution(intentId, nowMs);
+    if (!claim.claimed) {
+      if (
+        claim.intent.state === 'CONFIRMED' ||
+        claim.intent.executionState === 'CONFIRMED'
+      ) {
+        return {
+          status: 'ALREADY_CONFIRMED',
+          intent: claim.intent,
+          signingCalls: 0,
+          broadcastCalls: 0,
+          timeline: this.store.getTimeline(intentId),
+        };
+      }
+      if (
+        claim.intent.executionState === 'SIGNED_NOT_SENT' ||
+        claim.intent.executionState === 'BROADCAST_ATTEMPTED' ||
+        claim.intent.executionState === 'BROADCAST_PENDING'
+      ) {
+        return this.reconcileExistingExecution(claim.intent, params, nowMs);
+      }
+      return {
+        status: 'IN_FLIGHT_BLOCKED',
+        intent: claim.intent,
+        signingCalls: 0,
+        broadcastCalls: 0,
+        timeline: this.store.getTimeline(intentId),
+      };
+    }
+
     const amountWeibars = convertHbarAmount(
       intent.amountHbar
     ).weibarsTxValue.toString();
-    const signedTx = await this.signer.signSwap({
-      occurrenceKey: intent.intentId,
-      mandateId: intent.intentId,
-      amountWeibars,
-      minOutUnits: params.quote.minOutUnits,
-      expiryMs: intent.expiryMs,
-    });
 
-    const broadcastRes = await this.submitter.broadcast({
+    let signedTx: { txHash: string; nonce: number; signedPayload?: string };
+    try {
+      signedTx = await this.signer.signSwap({
+        occurrenceKey: intent.intentId,
+        mandateId: intent.intentId,
+        amountWeibars,
+        minOutUnits: params.quote.minOutUnits,
+        expiryMs: intent.expiryMs,
+      });
+    } catch (err) {
+      this.store.releaseClaimToIdle(intentId, nowMs);
+      const updated = this.store.transitionAndAppendTimeline({
+        intentId,
+        state: 'HELD',
+        executionState: 'FAILED',
+        activeIncidentId,
+        lastRevision: maxRevision,
+        reasons: [
+          `SIGNING_ERROR: ${err instanceof Error ? err.message : String(err)}`,
+        ],
+        stepLabel: params.stepLabel ?? 'SIGNING_FAILED',
+        provenanceLabel: params.provenanceLabel,
+        settlementMode: 'MOCK_SETTLEMENT',
+        signingCalls: 0,
+        broadcastCalls: 0,
+        nowMs,
+      });
+      return {
+        status: 'HELD',
+        intent: updated,
+        signingCalls: 0,
+        broadcastCalls: 0,
+        timeline: this.store.getTimeline(intentId),
+      };
+    }
+
+    // Persist txHash, nonce, SIGNED_NOT_SENT -> BROADCAST_ATTEMPTED BEFORE calling broadcast.
+    this.store.markExecutionSignedNotSent({
+      intentId,
       txHash: signedTx.txHash,
       nonce: signedTx.nonce,
-      signedPayload: signedTx.signedPayload,
+      nowMs,
     });
+    this.store.markExecutionBroadcastAttempted({
+      intentId,
+      nowMs,
+    });
+
+    let broadcastRes: Awaited<ReturnType<SwapSubmitter['broadcast']>>;
+    try {
+      broadcastRes = await this.submitter.broadcast({
+        txHash: signedTx.txHash,
+        nonce: signedTx.nonce,
+        signedPayload: signedTx.signedPayload,
+      });
+    } catch {
+      const updated = this.store.transitionAndAppendTimeline({
+        intentId,
+        state: 'HELD',
+        executionState: 'BROADCAST_PENDING',
+        activeIncidentId,
+        lastRevision: maxRevision,
+        reasons: ['BROADCAST_TIMEOUT_OR_UNKNOWN'],
+        txHash: signedTx.txHash,
+        nonce: signedTx.nonce,
+        stepLabel: params.stepLabel ?? 'BROADCAST_PENDING',
+        provenanceLabel: params.provenanceLabel,
+        settlementMode: 'MOCK_SETTLEMENT',
+        signingCalls: 1,
+        broadcastCalls: 1,
+        nowMs,
+      });
+      return {
+        status: 'BROADCAST_PENDING',
+        intent: updated,
+        signingCalls: 1,
+        broadcastCalls: 1,
+        timeline: this.store.getTimeline(intentId),
+      };
+    }
+
+    if (
+      broadcastRes.status === 'PENDING' ||
+      broadcastRes.status === 'UNKNOWN'
+    ) {
+      const updated = this.store.transitionAndAppendTimeline({
+        intentId,
+        state: 'HELD',
+        executionState: 'BROADCAST_PENDING',
+        activeIncidentId,
+        lastRevision: maxRevision,
+        reasons: [`BROADCAST_${broadcastRes.status}`],
+        txHash: signedTx.txHash,
+        nonce: signedTx.nonce,
+        stepLabel: params.stepLabel ?? 'BROADCAST_PENDING',
+        provenanceLabel: params.provenanceLabel,
+        settlementMode: 'MOCK_SETTLEMENT',
+        signingCalls: 1,
+        broadcastCalls: 1,
+        nowMs,
+      });
+      return {
+        status: 'BROADCAST_PENDING',
+        intent: updated,
+        signingCalls: 1,
+        broadcastCalls: 1,
+        timeline: this.store.getTimeline(intentId),
+      };
+    }
 
     if (
       broadcastRes.status === 'CONFIRMED' &&
@@ -643,6 +1009,7 @@ export class IntentLifecycleRunner {
       const updated = this.store.transitionAndAppendTimeline({
         intentId,
         state: 'CONFIRMED',
+        executionState: 'CONFIRMED',
         activeIncidentId: null,
         lastRevision: maxRevision,
         reasons: [...evalResult.reasonCodes, 'MOCK_SETTLEMENT_CONFIRMED'],
@@ -667,6 +1034,7 @@ export class IntentLifecycleRunner {
     const updated = this.store.transitionAndAppendTimeline({
       intentId,
       state: 'HELD',
+      executionState: 'FAILED',
       activeIncidentId,
       lastRevision: maxRevision,
       reasons: [`BROADCAST_${broadcastRes.status}`],
@@ -685,6 +1053,110 @@ export class IntentLifecycleRunner {
       signingCalls: 1,
       broadcastCalls: 1,
       timeline: this.store.getTimeline(intentId),
+    };
+  }
+
+  private async reconcileExistingExecution(
+    intent: IntentRecord,
+    params: ProcessAdvisoryUpdateParams,
+    nowMs: number
+  ): Promise<IntentStepResult> {
+    if (!intent.txHash) {
+      return {
+        status: 'IN_FLIGHT_BLOCKED',
+        intent,
+        signingCalls: 0,
+        broadcastCalls: 0,
+        timeline: this.store.getTimeline(intent.intentId),
+      };
+    }
+
+    let reconcileRes: Awaited<ReturnType<SwapSubmitter['reconcile']>>;
+    try {
+      reconcileRes = await this.submitter.reconcile(intent.txHash);
+    } catch {
+      reconcileRes = { status: 'UNKNOWN' };
+    }
+
+    if (
+      reconcileRes.status === 'CONFIRMED' &&
+      BigInt(reconcileRes.sauceDeltaUnits) >= BigInt(params.quote.minOutUnits)
+    ) {
+      const updated = this.store.transitionAndAppendTimeline({
+        intentId: intent.intentId,
+        state: 'CONFIRMED',
+        executionState: 'CONFIRMED',
+        activeIncidentId: null,
+        lastRevision: intent.lastRevision,
+        reasons: ['RECONCILED_CONFIRMED', 'MOCK_SETTLEMENT_CONFIRMED'],
+        stepLabel: params.stepLabel ?? 'RESTART_RECONCILE_CONFIRMED',
+        provenanceLabel: params.provenanceLabel,
+        settlementMode: 'MOCK_SETTLEMENT',
+        signingCalls: 0,
+        broadcastCalls: 0,
+        nowMs,
+      });
+      return {
+        status: 'CONFIRMED',
+        intent: updated,
+        signingCalls: 0,
+        broadcastCalls: 0,
+        timeline: this.store.getTimeline(intent.intentId),
+      };
+    }
+
+    if (
+      reconcileRes.status === 'PENDING' ||
+      reconcileRes.status === 'UNKNOWN'
+    ) {
+      const updated = this.store.transitionAndAppendTimeline({
+        intentId: intent.intentId,
+        state: intent.state,
+        executionState: 'BROADCAST_PENDING',
+        activeIncidentId: intent.activeIncidentId,
+        lastRevision: intent.lastRevision,
+        reasons: [`RECONCILE_${reconcileRes.status}`],
+        stepLabel: params.stepLabel ?? 'RESTART_RECONCILE_PENDING',
+        provenanceLabel: params.provenanceLabel,
+        settlementMode: 'MOCK_SETTLEMENT',
+        signingCalls: 0,
+        broadcastCalls: 0,
+        nowMs,
+      });
+      return {
+        status: 'BROADCAST_PENDING',
+        intent: updated,
+        signingCalls: 0,
+        broadcastCalls: 0,
+        timeline: this.store.getTimeline(intent.intentId),
+      };
+    }
+
+    const failureReason =
+      reconcileRes.status === 'FAILED' || reconcileRes.status === 'REVERTED'
+        ? reconcileRes.reason
+        : 'SLIPPAGE_MIN_OUT_NOT_MET';
+
+    const updated = this.store.transitionAndAppendTimeline({
+      intentId: intent.intentId,
+      state: 'HELD',
+      executionState: 'FAILED',
+      activeIncidentId: intent.activeIncidentId,
+      lastRevision: intent.lastRevision,
+      reasons: [failureReason],
+      stepLabel: params.stepLabel ?? 'RESTART_RECONCILE_FAILED',
+      provenanceLabel: params.provenanceLabel,
+      settlementMode: 'MOCK_SETTLEMENT',
+      signingCalls: 0,
+      broadcastCalls: 0,
+      nowMs,
+    });
+    return {
+      status: 'HELD',
+      intent: updated,
+      signingCalls: 0,
+      broadcastCalls: 0,
+      timeline: this.store.getTimeline(intent.intentId),
     };
   }
 }
