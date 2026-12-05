@@ -1,0 +1,21 @@
+{
+  "name": "hedera-swap-preflight",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Hedera Swap Preflight — Gate 1 read-only quote, simulation, and smoke-swap preview CLI for SaucerSwap V1 on Hedera Testnet",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "test": "tsx --test test/*.test.ts",
+    "preflight": "NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem tsx src/cli/index.ts"
+  },
+  "dependencies": {
+    "viem": "^2.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
+  }
+}

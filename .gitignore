@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Environment & secrets — NEVER commit keys, mnemonics, or .env files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Local state & logs
+.DS_Store
+*.log
+npm-debug.log*
