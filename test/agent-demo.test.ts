@@ -3,10 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHederaTestnetClient } from '../src/adapters/hedera.js';
 import {
   evaluateWithModelAdapter,
   type ModelTransport,
 } from '../src/adapters/model.js';
+import {
+  LiveHederaSwapSigner,
+  LiveHederaSwapSubmitter,
+} from '../src/testnet/liveAdapter.js';
 import {
   DEFAULT_SLIPPAGE_BPS,
   HEDERA_TESTNET_CHAIN_ID,
@@ -358,5 +363,44 @@ describe('Gate 4 agent-demo quote binding & mock safety tests', () => {
     assert.equal(broadcastCalls, 1);
 
     store.close();
+  });
+
+  it('LiveHederaSwapSigner enforces buffered gas ceiling before loading key or signing, and LiveHederaSwapSubmitter requires signedPayload', async () => {
+    const client = createHederaTestnetClient();
+    const signer = new LiveHederaSwapSigner({
+      client,
+      expectedRecipientEvm: PINNED_RECIPIENT,
+      gasLimit: 200_000n,
+      gasPriceWei: 20_000_000_000_000n, // 4.0 HBAR > 2.5 HBAR ceiling
+      feeCeilingWei: BigInt(FEE_CEILING_WEI),
+    });
+
+    await assert.rejects(
+      () =>
+        signer.signSwap({
+          occurrenceKey: 'occ-live-guard',
+          mandateId: MANDATE_ID,
+          amountWeibars: AMOUNT_WEIBARS,
+          minOutUnits: EXPECTED_MIN_OUT,
+          expiryMs: EXPIRY_MS,
+        }),
+      /exceeds ceiling/
+    );
+
+    const submitter = new LiveHederaSwapSubmitter({
+      client,
+      accountId: '0.0.11745810',
+      beforeSauceUnits: 0n,
+      minOutUnits: BigInt(EXPECTED_MIN_OUT),
+    });
+
+    await assert.rejects(
+      () =>
+        submitter.broadcast({
+          txHash: TX_HASH_1,
+          nonce: 0,
+        }),
+      /Missing signedPayload/
+    );
   });
 });

@@ -192,3 +192,8 @@
 - `cli-builder`: Implemented `test/fixtures/demo-replay.ts`, `src/cli/agentDemo.ts`, `package.json` `agent-demo` script, and ran `--dry-run`.
 - `docs-scribe`: Updated `docs/build-log.md` and authored `docs/gate-4-evidence.md`.
 - `verifier`: Independently verified tests, `--dry-run` output, file preservation, and zero-secrets hygiene.
+
+### Live Signer/Submitter Wiring (Pre-Approval)
+- **Live Adapter (`src/testnet/liveAdapter.ts`)**: Added `LiveHederaSwapSigner` (`implements SwapSigner`, loads `HEDERA_TESTNET_PRIVATE_KEY` only inside `signSwap()`, enforces `gasLimit * gasPriceWei <= feeCeilingWei`, asserts `account.address` matches `0xa2aa7789bcd1d1bc1c401294f42d5bee58d2c113`, keeps `signedPayload` in memory only) and `LiveHederaSwapSubmitter` (`implements SwapSubmitter`, `broadcast` -> `sendRawTransaction` + `waitForTransactionReceipt` + Mirror Node poll returning `UNKNOWN` on timeout so `OccurrenceRunner` stays `BROADCAST_PENDING`, `reconcile` -> `getTransactionReceipt` + Mirror Node contract result / SAUCE balance).
+- **CLI Wiring (`src/cli/agentDemo.ts`)**: Wired `--execute --confirm-agent-demo --fee-ceiling-hbar 2.5` to `LiveHederaSwapSigner` + `LiveHederaSwapSubmitter` behind `executeWithModelGate` (including immediate re-trigger duplicate check), without running `--execute` yet.
+- **Verification**: `npm run typecheck` (0 errors), `npm test` (**49/49 passed** across **10 suites**, including `LiveHederaSwapSigner`/`LiveHederaSwapSubmitter` unit test), and `npm run agent-demo -- --dry-run` (`READY_FOR_APPROVAL`, fresh quote `5.531382 SAUCE`, `minOut: 5.476068 SAUCE`, `estimatedFeeHbar: 0.310944990000000000 HBAR <= 2.5 HBAR`, `signingCalls: 0`, `broadcastCalls: 0`).
