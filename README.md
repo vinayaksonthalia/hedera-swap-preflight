@@ -13,7 +13,7 @@ The agent pairs **Groq (`openai/gpt-oss-20b`)** for structured advisory prose in
 | **Model Adapter** (`src/adapters/model.ts`) | **Groq `openai/gpt-oss-20b`** (`reasoning_effort: "low"`, `temperature: 0`, strict `json_schema`, no Ollama/OpenRouter fallback) | Interprets advisory prose **only**: incident status, affected route, cleared scope, and verbatim `supportingText` citations. Sees only route summary + notice text (zero keys, recipient, amount, or `trustedSources`). |
 | **Boundary Validator** (`validateModelOutput`) | Deterministic boundary | Enforces strict 6-field JSON schema, verifies every `relevantNoticeIds` exists, verifies every `supportingText` is a verbatim substring of the notice, and fails closed to `HOLD` on timeout, HTTP 429, API error, or missing citation. |
 | **Policy Engine** (`src/preflight/evaluator.ts`) | `evaluateAdvisoryState` (pure TS) | Enforces `trustedSources` allowlist, `revision`/`publishedAt` ordering, equal-revision contradiction detection, staleness (`staleAfterSeconds`), and occurrence `expiry`. |
-| **Preflight & Quote Binding** (`src/preflight/`, `src/testnet/runner.ts`) | `units.ts`, `validation.ts`, `executeWithModelGate` | Pins Chain ID `296`, Router `0.0.19264`, `WHBAR 0.0.15058 -> SAUCE 0.0.1183558`, `0.1 HBAR` (`10^17` weibars tx value vs `10^7` WHBAR quote units), re-derives `minOut` from the fresh quote immediately before signing (`MIN_OUT_MISMATCH` if changed), and enforces `estimatedFeeWei <= feeCeilingWei`. |
+| **Preflight & Quote Binding** (`src/preflight/`, `src/testnet/runner.ts`) | `units.ts`, `validation.ts`, `executeWithModelGate` | Pins Chain ID `296`, Router `0.0.19264`, `WHBAR 0.0.15058 -> SAUCE 0.0.1183558`, `0.1 HBAR` (`10^17` weibars tx value vs `10^7` WHBAR quote units), timestamps the live quote at fetch, checks its age against the current clock and validates `minOut` before signing, and enforces the configured fee ceiling. |
 | **Durable Store & Signer** (`src/testnet/occurrenceStore.ts`, `liveAdapter.ts`) | `node:sqlite` (`DatabaseSync`, WAL, `BEGIN IMMEDIATE`) | Atomically claims `occurrenceKey`, persists `before_sauce_units`, `txHash`, `nonce`, and `BROADCAST_ATTEMPTED` **before** broadcast, and reconciles by `txHash` + Mirror Node `token_transfers` on restart with zero duplicate signing. |
 
 ---
@@ -94,3 +94,5 @@ npm run workbench
 - **Codex**
 - **Groq** (`openai/gpt-oss-20b`) for live structured advisory evaluation
 - **Local Ollama** (`gemma4:12b-mlx`) for local Gate 3/Gate 4 development & benchmarking
+
+See the [AI development artifacts](docs/ai-development/README.md) for project prompts, the product spec, and planning notes.

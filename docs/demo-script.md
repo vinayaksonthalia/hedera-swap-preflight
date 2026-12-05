@@ -1,62 +1,37 @@
-# Narrated Demo Script — Hedera Swap Preflight (2–4 Minutes)
+# Hedera Swap Preflight demo
 
-**Target Runtime**: ~3:15  
-**Environment**: `hedera-swap-preflight/` (Hedera Testnet Chain ID `296`, SaucerSwap V1 `0.0.19264`, Account `0.0.11745810`)  
-**Safety Note**: `.env` holds placeholder-configured local credentials (`GROQ_API_KEY`, `HEDERA_TESTNET_PRIVATE_KEY`, `HEDERA_TESTNET_ACCOUNT_EVM`) and is gitignored; zero secrets are printed.
+**Target runtime** ~3 minutes. Start with `npm run workbench` and open `http://127.0.0.1:4173`. The local server needs `GROQ_API_KEY`. Keep the environment file off screen. Open the [confirmed Testnet receipt](https://hashscan.io/testnet/transaction/0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb) in a separate tab. The video uses the existing transaction and recorded duplicate-trigger result.
 
----
+## 0:00–0:25 · Show the job
 
-### [0:00 – 0:30] Hook & Architecture
-**Narration**:
-> "Most DeFi agents either let an LLM touch keys and transaction parameters directly, or they're brittle scripts that ignore operational advisories and double-spend on retries. **Hedera Swap Preflight** separates semantic prose interpretation from deterministic execution safety: **Groq `openai/gpt-oss-20b`** (`reasoning_effort: 'low'`, strict `json_schema`) can **block** a swap when an incident is active, but it can **never** override our deterministic policy engine, quote-to-transaction `minOut` binding, or SQLite crash-recovery lock."
+**On screen** The workbench and its pinned SaucerSwap V1 Testnet route.
 
----
+> If a protocol says its V2 swaps are back, does that clear a V1 purchase? Hedera Swap Preflight helps developers who automate swaps answer that question. It shows the exact evidence and the policy decision before any signing can happen.
 
-### [0:30 – 1:05] Offline Verification & Frozen Benchmark Honesty
-**Command**:
+## 0:25–1:15 · Try a notice without a wallet
+
+**On screen** Paste “SaucerSwap V2 swaps restored; V1 swaps still under investigation.” Run the check. Point to the source label, the exact citation, and the policy reason. If the provider is unavailable, show the failure and use a labeled recorded result for the normal path.
+
+> Groq recommends HOLD and points to the words that explain why. The policy asks for review because I supplied the text myself. The workbench lets me inspect the recommendation without granting that text authority over a wallet.
+
+CLI alternative:
+
 ```bash
-npm run typecheck && npm test
+npm run check-advisory -- --text "SaucerSwap V2 swaps restored; V1 swaps still under investigation."
 ```
-**Narration**:
-> "First, our offline suite: `tsc --noEmit` exits 0, and **56 out of 56 tests pass across 11 suites**—covering integer weibar/tinybar unit math, wrong-network/wrong-route rejections, SQLite `BEGIN IMMEDIATE` crash recovery, quote-change rejections, advancing-clock staleness aborts, and Groq mock boundary tests.
+
+## 1:15–2:20 · Show the recorded decision and the real swap
+
+**On screen** Show the workbench’s recorded Gate 4 evidence. Point to `DEMO_ADAPTED_REPLAY` on the input, the V2-only HOLD, and the matching V1 clearance. Open HashScan, show `SUCCESS`, and select the SAUCE child transfer if necessary.
+
+> For the execution test, we replayed two adapted notices. The first cleared V2 only, and the agent made zero signing calls. The second explicitly cleared V1. The model cited the matching notice, the policy accepted it, and the approved runner signed one live swap on Hedera Testnet.
 >
-> On our 16-case frozen advisory benchmark, combined policy+model scores **16/16**, an **honest tie** with the **16/16** deterministic rules baseline—we don't claim an accuracy lift here. Notably, 5 of 16 live Groq calls hit HTTP 429 rate limits, and all 5 safely **failed closed to `HOLD`** at a 389ms median latency."
+> HashScan confirms that 0.1 test HBAR bought 5.554399 SAUCE. The actual fee was 0.26327661 test HBAR. The notices were replayed and the settlement happened on Testnet.
 
----
+## 2:20–3:00 · Show the retry and summarize the evidence
 
-### [1:05 – 1:50] Dry-Run Replay (`DEMO_ADAPTED_REPLAY`)
-**Command**:
-```bash
-npm run agent-demo -- --dry-run
-```
-**Narration**:
-> "Now let's run the agent demo in `--dry-run` mode against Hedera Testnet. Note that our 2-step advisory sequence is explicitly labeled **`DEMO_ADAPTED_REPLAY`**—SaucerSwap did not issue this Testnet notice; it's adapted from historical mainnet incident patterns.
->
-> In **Step 1**, SaucerSwap V2 is cleared while V1 remains paused. Both deterministic policy and Groq `openai/gpt-oss-20b` return **`HOLD`**, with zero signing calls.
->
-> In **Step 2**, an explicit V1 clearance arrives. Groq returns **`EXECUTE`** with the verbatim citation `\"Resolved: SaucerSwap V1 Testnet swaps restored\"`, policy returns `ELIGIBLE_UNDER_POLICY`, and the CLI fetches a live `0.1 HBAR -> SAUCE` quote, runs `simulateContract`, checks the `2.5 HBAR` fee ceiling, and pauses at **`READY_FOR_APPROVAL`** with zero signing or broadcasts."
+**On screen** Show the recorded `ALREADY_CONFIRMED` result with the same hash and zero additional signatures or broadcasts. A read-only lookup of the already-confirmed occurrence in the original local database can also be used.
 
----
+> When we triggered the same purchase again, the runner returned the original transaction and sent nothing else. We also ran 61 offline tests. The model and rules tied on both advisory evaluations, and five requests in the original benchmark were rate-limited and failed closed. What we can show today is a cited decision, a real Testnet receipt, and duplicate protection.
 
-### [1:50 – 2:45] Approved Live Execution on Hedera Testnet
-**Command**:
-```bash
-npm run agent-demo -- --execute --confirm-agent-demo --fee-ceiling-hbar 2.5
-```
-**Narration**:
-> "With explicit approval and a `2.5 HBAR` fee ceiling, we run `--execute --confirm-agent-demo`.
->
-> Step 1 still holds (`signed: false`). Step 2 passes the fresh quote-binding and pre-sign policy recheck, persists `before_sauce_units` and `BROADCAST_ATTEMPTED` in `.agent-demo.sqlite`, signs once in memory, and broadcasts to Hedera Testnet:
-> - **Tx Hash**: `0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb` (`nonce: 1`)
-> - **HashScan**: `https://hashscan.io/testnet/transaction/0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb`
-> - **Result**: Confirmed in block `43974941`, actual fee **`0.26327661 HBAR`**, and account `0.0.11745810` received **`+5.554399 SAUCE`** (`5.576996 -> 11.131395 SAUCE`)."
-
----
-
-### [2:45 – 3:15] Idempotent Repeat-Trigger Protection & Wrap-Up
-**Command**:
-```bash
-npm run agent-demo -- --execute --confirm-agent-demo --fee-ceiling-hbar 2.5
-```
-**Narration**:
-> "Finally, if the exact same command is triggered again, the agent checks `.agent-demo.sqlite` first and immediately returns **`ALREADY_CONFIRMED`** with **`signingCalls: 0`** and **`broadcastCalls: 0`**—proving end-to-end duplicate prevention on Hedera Testnet."
+[Gate 4 evidence](gate-4-evidence.md) · [Setup and verification commands](../README.md)

@@ -4,20 +4,20 @@
 **Hedera Swap Preflight**
 
 ## One-Line Tagline
-A fail-closed, model-gated DeFi execution agent on Hedera Testnet where an LLM can block unsafe swaps on messy incident prose—but deterministic policy, quote-binding, and SQLite crash recovery enforce every safety invariant.
+Hedera Swap Preflight reads incident notices, checks whether they affect a specific SaucerSwap route, and prevents a retry from sending a second trade.
 
 ---
 
 ## Problem
-DeFi execution agents often fail in two opposite ways:
-1. **Naive LLM wrappers** let a model control addresses, amounts, or signing—so prompt injection, stale notices, or hallucinated clearances can drain funds or bypass slippage/fee limits.
-2. **Purely static scripts** miss nuanced operational advisories (e.g., partial clearances where V2 is restored while V1 remains paused, or negated phrasing like *"not yet resolved"*), and retry blindly after RPC timeouts or process crashes, causing duplicate transactions.
+Protocol incidents can affect one version or operation while leaving others available. Developers automating swaps need to know whether a clearance actually covers their route. They also need a way to recover after an uncertain submission without sending a second trade.
 
 ---
 
 ## Solution & Architecture
 
 **Hedera Swap Preflight** separates **semantic prose interpretation** from **deterministic execution safety** for `0.1 HBAR -> SAUCE` swaps on **SaucerSwap V1 (`0.0.19264`)** on **Hedera Testnet (Chain ID `296`)**:
+
+The **wallet-free workbench** lets a developer paste a notice, inspect the model’s recommendation and verbatim evidence, and see the separate policy outcome. It sends requests to Groq from the local server. User text is marked untrusted and has no signing authority. The workbench also shows the recorded Gate 4 decision and links the confirmed receipt. Run it locally with `npm run workbench` and `GROQ_API_KEY`.
 
 1. **Isolated Model Reasoning (`Groq openai/gpt-oss-20b`)**:
    - Uses `POST https://api.groq.com/openai/v1/chat/completions` with `reasoning_effort: "low"`, `temperature: 0`, and strict `response_format: { type: "json_schema" }` (no automatic fallback to other providers).
@@ -26,7 +26,7 @@ DeFi execution agents often fail in two opposite ways:
 
 2. **Deterministic Policy & Quote-Bound Signer**:
    - `evaluateAdvisoryState` enforces `trustedSources` allowlists, `revision`/`publishedAt` ordering, equal-revision contradiction checks, staleness (`staleAfterSeconds`), and `expiry`.
-   - `executeWithModelGate` pins Chain ID `296`, Router `0.0.19264`, `WHBAR 0.0.15058 -> SAUCE 0.0.1183558`, `0.1 HBAR` (`10^17` weibars tx value vs `10^7` WHBAR quote units), re-derives `minOut` from the fresh quote immediately before signing (`MIN_OUT_MISMATCH` if changed), and enforces `estimatedFeeWei <= feeCeilingWei`.
+   - `executeWithModelGate` pins Chain ID `296`, Router `0.0.19264`, `WHBAR 0.0.15058 -> SAUCE 0.0.1183558`, `0.1 HBAR` (`10^17` weibars tx value vs `10^7` WHBAR quote units), timestamps the one live quote at fetch, then checks its age against the current clock and validates `minOut` against that quote before signing. The runner checks the estimated fee, and the signer checks the gas-limit fee bound.
 
 3. **Durable SQLite Occurrence Store & Crash Recovery (`node:sqlite`)**:
    - Uses `DatabaseSync` with WAL mode and `BEGIN IMMEDIATE` atomic claims keyed by `occurrenceKey`.
@@ -39,7 +39,8 @@ We benchmarked both the deterministic rules baseline and `openai/gpt-oss-20b` ac
 - **Accuracy**: **16/16** combined policy+model vs **16/16** rules baseline — an **honest tie** (no measured accuracy lift claimed).
 - **Rate-Limit Disclosure**: `5` of `16` live Groq calls hit **HTTP 429** (`3` dev, `2` held-out); **all 5 failed closed to `HOLD`** (`combinedUnsafeExecuteCount: 0`, `unnecessaryHoldCount: 0`, `timeoutCount: 0`).
 - **Latency**: Median **`389 ms`** (avg `403 ms`, max `1052 ms`).
-- **Offline Test Suite**: **56/56** unit, baseline, SQLite recovery, Groq mock, and CLI-restart tests pass across **11 suites**.
+- **Additional advisory evaluation**: Rules and combined policy + model both scored **6/6** on three adapted historical and three untrusted-input cases. The policy blocked a model recommendation to execute on a spoofed clearance.
+- **Offline test suite**: **61/61** tests pass across **13 suites**, including the advancing-clock regression and the workbench API tests.
 
 ---
 
@@ -61,6 +62,9 @@ We benchmarked both the deterministic rules baseline and `openai/gpt-oss-20b` ac
 ---
 
 ## AI Tooling Used
+
+See the [AI development artifacts](ai-development/README.md) for the recovered prompts, product spec, and planning notes.
+
 - **Antigravity** + **Gemini 4 Hydrogen (Medium)**
 - **Codex**
 - **Groq** (`openai/gpt-oss-20b`)
