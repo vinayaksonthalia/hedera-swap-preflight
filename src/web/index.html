@@ -1,450 +1,322 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Hedera Swap Preflight — Wallet-Free Advisory Workbench</title>
-    <style>
-      :root {
-        --bg: #0b0f17;
-        --surface: #121826;
-        --surface-2: #192234;
-        --border: #263248;
-        --text: #e6edf7;
-        --muted: #93a4be;
-        --accent: #38bdf8;
-        --hold: #f59e0b;
-        --hold-bg: rgba(245, 158, 11, 0.14);
-        --ok: #10b981;
-        --ok-bg: rgba(16, 185, 129, 0.14);
-        --err: #ef4444;
-        --err-bg: rgba(239, 68, 68, 0.14);
-        --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-        --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      }
-      * {
-        box-sizing: border-box;
-      }
-      html,
-      body {
-        margin: 0;
-        padding: 0;
-        background: var(--bg);
-        color: var(--text);
-        font-family: var(--sans);
-        line-height: 1.5;
-        overflow-x: hidden;
-      }
-      .container {
-        max-width: 1180px;
-        margin: 0 auto;
-        padding: 20px 16px 40px;
-      }
-      header {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: space-between;
-        align-items: flex-start;
-        gap: 12px;
-        margin-bottom: 20px;
-        padding-bottom: 16px;
-        border-bottom: 1px solid var(--border);
-      }
-      h1 {
-        margin: 0;
-        font-size: 1.45rem;
-        letter-spacing: -0.02em;
-      }
-      .subtitle {
-        margin: 4px 0 0;
-        color: var(--muted);
-        font-size: 0.92rem;
-      }
-      .pill-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-      }
-      .pill {
-        font-family: var(--mono);
-        font-size: 0.75rem;
-        padding: 4px 10px;
-        border-radius: 999px;
-        border: 1px solid var(--border);
-        background: var(--surface);
-        color: var(--muted);
-      }
-      .pill.safe {
-        color: var(--ok);
-        border-color: rgba(16, 185, 129, 0.4);
-        background: var(--ok-bg);
-      }
-      .grid {
-        display: grid;
-        grid-template-columns: 1.25fr 0.95fr;
-        gap: 18px;
-        align-items: start;
-      }
-      @media (max-width: 900px) {
-        .grid {
-          grid-template-columns: 1fr;
-        }
-      }
-      .card {
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        padding: 18px;
-        min-width: 0;
-      }
-      .card h2 {
-        margin: 0 0 12px;
-        font-size: 1.05rem;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        flex-wrap: wrap;
-      }
-      .route-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-        gap: 10px;
-        margin-bottom: 16px;
-      }
-      .kv {
-        background: var(--surface-2);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 8px 10px;
-        min-width: 0;
-      }
-      .kv-label {
-        font-size: 0.72rem;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        color: var(--muted);
-      }
-      .kv-val {
-        font-family: var(--mono);
-        font-size: 0.8rem;
-        margin-top: 2px;
-        overflow-wrap: anywhere;
-      }
-      label {
-        display: block;
-        font-size: 0.84rem;
-        color: var(--muted);
-        margin-bottom: 6px;
-      }
-      select,
-      input,
-      textarea {
-        width: 100%;
-        background: var(--bg);
-        color: var(--text);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 10px 12px;
-        font-family: inherit;
-        font-size: 0.9rem;
-        margin-bottom: 12px;
-      }
-      textarea {
-        min-height: 110px;
-        resize: vertical;
-        font-family: var(--mono);
-        font-size: 0.84rem;
-      }
-      .actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 10px;
-        align-items: center;
-      }
-      button {
-        cursor: pointer;
-        border: 1px solid transparent;
-        border-radius: 8px;
-        padding: 9px 15px;
-        font-size: 0.88rem;
-        font-weight: 600;
-        background: var(--accent);
-        color: #06101b;
-      }
-      button.secondary {
-        background: var(--surface-2);
-        color: var(--text);
-        border-color: var(--border);
-      }
-      button:disabled {
-        opacity: 0.6;
-        cursor: wait;
-      }
-      .result-box {
-        margin-top: 16px;
-        padding: 14px;
-        border-radius: 10px;
-        background: var(--surface-2);
-        border: 1px solid var(--border);
-      }
-      .badge {
-        display: inline-block;
-        font-family: var(--mono);
-        font-size: 0.75rem;
-        font-weight: 700;
-        padding: 3px 9px;
-        border-radius: 6px;
-        border: 1px solid var(--border);
-      }
-      .badge.hold {
-        color: var(--hold);
-        background: var(--hold-bg);
-        border-color: rgba(245, 158, 11, 0.4);
-      }
-      .badge.ok {
-        color: var(--ok);
-        background: var(--ok-bg);
-        border-color: rgba(16, 185, 129, 0.4);
-      }
-      .badge.err {
-        color: var(--err);
-        background: var(--err-bg);
-        border-color: rgba(239, 68, 68, 0.4);
-      }
-      .cite {
-        font-family: var(--mono);
-        font-size: 0.8rem;
-        background: var(--bg);
-        border-left: 3px solid var(--accent);
-        padding: 8px 10px;
-        margin: 6px 0;
-        overflow-wrap: anywhere;
-      }
-      .error-banner {
-        margin-top: 12px;
-        padding: 12px;
-        border-radius: 8px;
-        background: var(--err-bg);
-        border: 1px solid rgba(239, 68, 68, 0.45);
-        color: #fecaca;
-        font-size: 0.85rem;
-      }
-      a {
-        color: var(--accent);
-        overflow-wrap: anywhere;
-      }
-      .muted {
-        color: var(--muted);
-        font-size: 0.84rem;
-      }
-    </style>
-  </head>
-  <body>
-    <div class="container">
-      <header>
-        <div>
-          <h1>Hedera Swap Preflight — Advisory Workbench</h1>
-          <p class="subtitle">
-            Wallet-free read-only evaluation (Groq <code>openai/gpt-oss-20b</code> + deterministic policy)
-          </p>
-        </div>
-        <div class="pill-row">
-          <span class="pill safe">signerInvoked: false</span>
-          <span class="pill safe">privateKeyLoaded: false</span>
-          <span class="pill safe">occurrenceDbOpened: false</span>
-        </div>
-      </header>
-
-      <div class="card" style="margin-bottom: 18px">
-        <h2>Pinned SaucerSwap V1 Testnet Route</h2>
-        <div id="route-grid" class="route-grid"></div>
-      </div>
-
-      <div class="grid">
-        <section class="card">
-          <h2>Evaluate Advisory Notice</h2>
-
-          <label for="example-select">Load Labeled Example (or paste custom text below)</label>
-          <select id="example-select">
-            <option value="">-- Custom user-pasted text (USER_PROVIDED_UNTRUSTED) --</option>
-          </select>
-
-          <label for="notice-title">Notice Title (optional)</label>
-          <input id="notice-title" type="text" placeholder="e.g. SaucerSwap V1 status update" />
-
-          <label for="notice-text">Advisory Text</label>
-          <textarea
-            id="notice-text"
-            placeholder="Paste an advisory notice, e.g. SaucerSwap V2 swaps restored; V1 swaps still under investigation."
-          ></textarea>
-
-          <div class="actions">
-            <button id="check-btn" type="button">Evaluate Advisory</button>
-            <button id="sim-fail-btn" type="button" class="secondary">Simulate Groq Failure (Retry UI)</button>
-          </div>
-
-          <div id="result-area" class="result-box" hidden></div>
-        </section>
-
-        <aside class="card">
-          <h2>
-            Verified Gate 4 Execution
-            <span class="badge ok">CONFIRMED</span>
-          </h2>
-          <p class="muted" id="gate4-disclaimer"></p>
-          <div id="gate4-panel" class="route-grid" style="grid-template-columns: 1fr"></div>
-        </aside>
-      </div>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Hedera Swap Preflight — Wallet-Free Advisory Workbench</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #f4f3fa;
+      --ink: #201936;
+      --muted: #625a74;
+      --line: #e6e1ee;
+      --action: #5733bf;
+      --paper: #fff;
+      --mono: ui-monospace, "SF Mono", Menlo, monospace;
+      font-family: "Avenir Next", Avenir, system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: var(--page); color: var(--ink); }
+    button, input, textarea, select { font: inherit; }
+    a, button, select, summary { cursor: pointer; }
+    :focus-visible { outline: 3px solid #8864ea; outline-offset: 3px; }
+    .top { background: #fbfaff; border-bottom: 1px solid var(--line); }
+    .bar, main { max-width: 1120px; margin: 0 auto; padding-inline: 32px; }
+    .bar { min-height: 72px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 750; }
+    .mark { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: var(--ink); color: white; font: 20px Georgia, serif; }
+    .network { display: flex; align-items: center; gap: 7px; color: #45347a; background: #eee8fc; border-radius: 30px; padding: 7px 11px; font-size: 12px; font-weight: 650; white-space: nowrap; }
+    .network::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #704bd5; }
+    main { padding-block: 54px 36px; }
+    .intro { margin-bottom: 30px; }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: clamp(36px, 6vw, 62px); line-height: 1.02; letter-spacing: -.047em; font-weight: 650; }
+    .intro p { margin-top: 11px; max-width: 520px; color: var(--muted); font-size: 16px; line-height: 1.55; }
+    .workspace { display: grid; grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr); gap: 19px; align-items: start; }
+    .work, .receipt { min-width: 0; border-radius: 24px; overflow: hidden; }
+    .work { background: var(--paper); border: 1px solid var(--line); padding: 24px; box-shadow: 0 12px 32px #30225808; }
+    .route { padding: 12px 14px; background: #f7f5fc; border-radius: 13px; display: flex; align-items: center; gap: 12px; }
+    .coins { display: flex; flex-shrink: 0; }
+    .coin { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; font-size: 15px; font-weight: 750; border: 2px solid #f7f5fc; }
+    .coin:first-child { background: #251b3e; color: white; }
+    .coin + .coin { margin-left: -7px; background: #f0bba8; color: #582839; }
+    .route strong, .route small { display: block; }
+    .route strong { font-size: 15px; }
+    .route small { color: var(--muted); font-size: 12px; }
+    .route-amount { margin-left: auto; color: var(--muted); font: 11px var(--mono); white-space: nowrap; }
+    .form-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 12px; justify-content: space-between; margin: 24px 0 10px; }
+    h2 { font-size: 22px; letter-spacing: -.035em; }
+    .example { color: var(--action); border: 0; background: #f0ebfb; border-radius: 8px; width: 200px; max-width: 100%; padding: 6px 8px; font-size: 12px; font-weight: 650; }
+    textarea, input { width: 100%; color: var(--ink); background: #fdfcff; border: 1px solid #dcd5e7; border-radius: 12px; padding: 12px; }
+    textarea { min-height: 128px; resize: vertical; display: block; line-height: 1.5; }
+    textarea::placeholder { color: #716680; }
+    details { font-size: 12px; color: var(--muted); }
+    details input { margin-top: 8px; }
+    .extras { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin: 12px 0 16px; }
+    .extras details { flex: 1; }
+    .scope { font-size: 12px; color: var(--muted); }
+    .primary { background: var(--action); color: white; border: 0; border-radius: 12px; width: 100%; min-height: 46px; padding: 10px 14px; font-weight: 700; }
+    .primary:hover { background: #45249f; }
+    button:disabled { opacity: .6; cursor: wait; }
+    .diagnostic { margin-top: 12px; }
+    .quiet { color: var(--action); background: none; border: 0; padding: 5px 0; font-weight: 650; font-size: 13px; }
+    .result { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+    .decision { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+    .result dl, .receipt dl { margin: 0; }
+    .result dl > div, .receipt dl > div { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 7px 0; }
+    .result dt, .result dd, .receipt dt, .receipt dd { font-size: 13px; margin: 0; }
+    .result dd, .receipt dd { text-align: right; }
+    .tag { padding: 4px 8px; border-radius: 6px; background: #f9eedc; color: #684004; font-size: 11px; font-weight: 750; }
+    .tag.ok { background: #ddf4e9; color: #204b38; }
+    blockquote { border-left: 2px solid #9e7ceb; margin: 7px 0 0; padding-left: 10px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+    .error { background: #fbefe9; color: #6e3829; padding: 12px; margin-top: 10px; border-radius: 10px; font-size: 13px; }
+    .receipt { background: #261c3d; color: #f9f5ff; padding: 24px; box-shadow: 0 14px 34px #261c3d1f; }
+    .receipt-title { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center; }
+    .receipt-title h2 { font-size: 19px; }
+    .confirmed { color: #cdf6dd; background: #35493f; border-radius: 6px; padding: 4px 7px; font-size: 11px; font-weight: 700; }
+    .transfer { margin-top: 20px; background: #35254f; border: 1px solid #513c71; border-radius: 15px; padding: 16px; display: grid; grid-template-columns: 1fr auto 1.2fr; align-items: center; gap: 8px; }
+    .transfer span { display: block; }
+    .transfer div:last-child { text-align: right; }
+    .amount { font-size: clamp(20px, 3vw, 33px); font-weight: 700; letter-spacing: -.06em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+    .unit { color: #d4c5ea; font: 11px var(--mono); margin-top: 4px; }
+    .arrow { color: #d8c1ff; background: #493566; width: 27px; height: 27px; border-radius: 50%; text-align: center; line-height: 27px; }
+    .receipt dl { margin-top: 8px; }
+    .receipt dt, .receipt p, .receipt summary { color: #d9cce9; }
+    .receipt dd { font-variant-numeric: tabular-nums; }
+    .timeline { list-style: none; margin: 12px 0 0; border-block: 1px solid #493b5c; padding: 12px 0; }
+    .timeline li { display: grid; grid-template-columns: 13px 1fr auto; align-items: center; gap: 8px; font-size: 13px; margin: 7px 0; }
+    .timeline li::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #eabe89; }
+    .timeline li:nth-child(2)::before { background: #a8e2c2; }
+    .timeline li:nth-child(3)::before { background: #bc9cfc; }
+    .timeline strong { font-size: 11px; letter-spacing: .01em; }
+    .receipt details { margin-top: 12px; }
+    .receipt-caption { font-size: 12px; margin-top: 6px; }
+    .receipt details p { margin-top: 7px; line-height: 1.5; }
+    .receipt .hash-link { display: inline-flex; gap: 6px; margin-top: 16px; color: #f2e4ff; font-weight: 700; font-size: 13px; text-underline-offset: 4px; }
+    footer { margin-top: 19px; color: var(--muted); font-size: 12px; }
+    @media (max-width: 760px) {
+      .bar, main { padding-inline: 16px; }
+      .bar { min-height: 62px; }
+      main { padding-top: 36px; }
+      .workspace { grid-template-columns: 1fr; }
+      .work, .receipt { padding: 18px; }
+    }
+    @media (max-width: 380px) {
+      .route-amount { display: none; }
+      .network { font-size: 10px; }
+      .brand { font-size: 13px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <div class="bar">
+      <div class="brand"><span class="mark" aria-hidden="true">ℏ</span>Hedera Swap Preflight</div>
+      <span id="network" class="network">Hedera Testnet</span>
     </div>
+  </header>
+  <main>
+    <div class="intro">
+      <h1>Check before you swap.</h1>
+      <p>See whether a SaucerSwap advisory affects your route and read the evidence behind the decision.</p>
+    </div>
+    <div class="workspace">
+      <section class="work" aria-labelledby="check-heading">
+        <div class="route">
+          <div class="coins" aria-hidden="true"><span class="coin">ℏ</span><span class="coin">S</span></div>
+          <div><strong>HBAR → SAUCE</strong><small id="route">SaucerSwap V1</small></div>
+          <span id="route-amount" class="route-amount">0.1 HBAR</span>
+        </div>
+        <form id="notice-form">
+          <div class="form-title">
+            <h2 id="check-heading"><label for="notice-text">Advisory notice</label></h2>
+            <select id="example-select" class="example" aria-label="Advisory examples"><option value="">Load an example</option></select>
+          </div>
+          <textarea id="notice-text" placeholder="Paste a notice from the protocol’s status page…" maxlength="10000"></textarea>
+          <div class="extras">
+            <details><summary>Add a title</summary><input id="notice-title" type="text" aria-label="Notice title" placeholder="Notice title" /></details>
+            <span id="source" class="scope">User-provided · untrusted</span>
+          </div>
+          <button id="check-btn" class="primary" type="submit">Check advisory</button>
+        </form>
+        <div id="result-area" class="result" role="status" aria-live="polite" hidden></div>
+        <details class="diagnostic">
+          <summary>Diagnostics</summary>
+          <button id="sim-fail-btn" class="quiet" type="button">Simulate Groq failure</button>
+        </details>
+      </section>
+      <aside class="receipt" aria-labelledby="receipt-heading">
+        <div class="receipt-title"><h2 id="receipt-heading">Verified execution</h2><span id="confirmed" class="confirmed" hidden>✓ Confirmed</span></div>
+        <p id="receipt-loading">Loading Testnet receipt…</p>
+        <div id="receipt-content" hidden>
+          <p class="receipt-caption">Recorded Testnet swap · adapted notices</p>
+          <div class="transfer">
+            <div><span id="spent" class="amount"></span><span class="unit">HBAR input</span></div>
+            <span class="arrow" aria-hidden="true">→</span>
+            <div><span id="received" class="amount"></span><span class="unit">SAUCE received</span></div>
+          </div>
+          <dl><div><dt>Network fee</dt><dd id="fee"></dd></div></dl>
+          <ol class="timeline">
+            <li><span>Partial V2 clearance</span><strong id="held"></strong></li>
+            <li><span>Matching V1 clearance</span><strong id="executed"></strong></li>
+            <li><span>Repeated trigger</span><strong id="duplicate"></strong></li>
+          </ol>
+          <details><summary>Replay evidence</summary><p id="provenance"></p><p id="receipt-citation"></p><p id="duplicate-detail"></p></details>
+          <a id="hashscan" class="hash-link" target="_blank" rel="noreferrer">View Testnet receipt <span aria-hidden="true">↗</span></a>
+        </div>
+      </aside>
+    </div>
+    <footer>Read-only workbench · No wallet required</footer>
+  </main>
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const exampleSelect = byId('example-select');
+    const titleInput = byId('notice-title');
+    const textInput = byId('notice-text');
+    const checkBtn = byId('check-btn');
+    const simFailBtn = byId('sim-fail-btn');
+    const result = byId('result-area');
+    let examples = [];
 
-    <script>
-      const routeGrid = document.getElementById('route-grid');
-      const exampleSelect = document.getElementById('example-select');
-      const titleInput = document.getElementById('notice-title');
-      const textInput = document.getElementById('notice-text');
-      const checkBtn = document.getElementById('check-btn');
-      const simFailBtn = document.getElementById('sim-fail-btn');
-      const resultArea = document.getElementById('result-area');
-      const gate4Disclaimer = document.getElementById('gate4-disclaimer');
-      const gate4Panel = document.getElementById('gate4-panel');
+    const labels = {
+      USER_PROVIDED_UNTRUSTED: 'User-provided · untrusted',
+      DEMO_ADAPTED_REPLAY: 'Adapted replay',
+      PUBLIC_HISTORICAL_MAINNET_ADAPTED_TO_ROUTE: 'Adapted historical notice',
+      UNTRUSTED_SOURCE: 'This notice has no verified source.',
+      EXPLICIT_MATCHING_CLEARANCE: 'The notice clears this exact route.',
+      ELIGIBLE_UNDER_POLICY: 'Eligible',
+      NEEDS_REVIEW: 'Needs review',
+      OUT_OF_SCOPE: 'Out of scope',
+      APPLIES: 'Applies',
+      REVIEW: 'Review',
+      HOLD: 'Hold',
+      EXECUTE: 'Execute',
+    };
+    const readable = (value) => labels[value] ?? String(value ?? '').replaceAll('_', ' ').toLowerCase();
+    function add(parent, tag, value, className) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (value) node.textContent = value;
+      parent.append(node);
+      return node;
+    }
 
-      let examples = [];
-
-      function esc(s) {
-        return String(s ?? '')
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;');
-      }
-
-      function badgeClass(outcome) {
-        if (outcome === 'EXECUTE' || outcome === 'ELIGIBLE_UNDER_POLICY') return 'ok';
-        if (outcome === 'HOLD' || outcome === 'REVIEW') return 'hold';
-        return 'err';
-      }
-
-      async function loadInfo() {
-        const res = await fetch('/api/workbench-info');
-        const info = await res.json();
-        examples = info.examples || [];
-
-        const r = info.route;
-        routeGrid.innerHTML = [
-          ['Network', `${r.network} (chainId ${r.chainId})`],
-          ['Router', `${r.routerAccountId} (${r.routerAddress})`],
-          ['Pair', `${r.inputToken} -> ${r.outputToken}`],
-          ['Fixed Amount', r.amount],
-        ]
-          .map(
-            ([k, v]) =>
-              `<div class="kv"><div class="kv-label">${esc(k)}</div><div class="kv-val">${esc(v)}</div></div>`
-          )
-          .join('');
-
-        for (const ex of examples) {
-          const opt = document.createElement('option');
-          opt.value = ex.id;
-          opt.textContent = `[${ex.label}] ${ex.title}`;
-          exampleSelect.appendChild(opt);
+    async function loadInfo() {
+      try {
+        const response = await fetch('/api/workbench-info');
+        if (!response.ok) throw new Error();
+        const info = await response.json();
+        examples = info.examples;
+        byId('route').textContent = 'SaucerSwap V1 · Router ' + info.route.routerAccountId;
+        byId('route-amount').textContent = info.route.amount;
+        for (const example of examples) {
+          const option = add(exampleSelect, 'option', example.title);
+          option.value = example.id;
         }
 
-        const g4 = info.verifiedGate4Execution;
-        gate4Disclaimer.textContent = `${g4.provenanceLabel}: ${g4.provenanceDisclaimer}`;
-        gate4Panel.innerHTML = `
-          <div class="kv"><div class="kv-label">Step 1 (Partial V2-Only)</div><div class="kv-val">${esc(g4.step1.outcome)} / ${esc(g4.step1.runnerStatus)} (signingCalls: ${g4.step1.signingCalls})</div></div>
-          <div class="kv"><div class="kv-label">Step 2 (${esc(g4.step2.model)})</div><div class="kv-val">${esc(g4.step2.recommendation)} / ${esc(g4.step2.runnerStatus)} — "${esc(g4.step2.citation)}"</div></div>
-          <div class="kv"><div class="kv-label">Testnet Receipt</div><div class="kv-val"><a href="${esc(g4.hashscanUrl)}" target="_blank" rel="noreferrer">${esc(g4.txHash)}</a></div></div>
-          <div class="kv"><div class="kv-label">Amounts & Fee</div><div class="kv-val">${esc(g4.inputHbar)} -> ${esc(g4.sauceReceived)} (fee: ${esc(g4.actualFeeHbar)})</div></div>
-          <div class="kv"><div class="kv-label">Duplicate Re-Trigger</div><div class="kv-val">${esc(g4.duplicateCheck.status)} (sign: ${g4.duplicateCheck.signingCalls}, broadcast: ${g4.duplicateCheck.broadcastCalls})</div></div>
-        `;
+        const receipt = info.verifiedGate4Execution;
+        byId('spent').textContent = receipt.inputHbar.replace(/ HBAR$/, '');
+        byId('received').textContent = receipt.sauceReceived.replace(/^[+]/, '').replace(/ SAUCE$/, '');
+        byId('fee').textContent = receipt.actualFeeHbar;
+        byId('held').textContent = readable(receipt.step1.outcome);
+        byId('executed').textContent = 'Executed once';
+        byId('duplicate').textContent = 'No second swap';
+        byId('provenance').textContent = receipt.provenanceLabel + ' · ' + receipt.provenanceDisclaimer;
+        byId('receipt-citation').textContent = '“' + receipt.step2.citation + '”';
+        byId('duplicate-detail').textContent = receipt.duplicateCheck.status + ' · ' + receipt.duplicateCheck.signingCalls + ' new signatures · ' + receipt.duplicateCheck.broadcastCalls + ' new broadcasts';
+        byId('hashscan').href = receipt.hashscanUrl;
+        byId('receipt-loading').hidden = true;
+        byId('receipt-content').hidden = false;
+        byId('confirmed').hidden = false;
+      } catch {
+        byId('receipt-loading').textContent = 'The receipt couldn’t load. Refresh to try again.';
       }
+    }
 
-      exampleSelect.addEventListener('change', () => {
-        const ex = examples.find((e) => e.id === exampleSelect.value);
-        if (ex) {
-          titleInput.value = ex.title;
-          textInput.value = ex.previewText;
-        }
+    function updateSource(label) {
+      byId('source').textContent = readable(label);
+    }
+    exampleSelect.addEventListener('change', () => {
+      const example = examples.find((item) => item.id === exampleSelect.value);
+      titleInput.value = example?.title ?? '';
+      textInput.value = example?.previewText ?? '';
+      updateSource(example?.label ?? 'USER_PROVIDED_UNTRUSTED');
+    });
+    for (const input of [titleInput, textInput]) {
+      input.addEventListener('input', () => {
+        exampleSelect.value = '';
+        updateSource('USER_PROVIDED_UNTRUSTED');
       });
+    }
 
-      async function runEvaluation(simulateFailure = false) {
-        checkBtn.disabled = true;
-        simFailBtn.disabled = true;
-        resultArea.hidden = false;
-        resultArea.innerHTML = '<p class="muted">Evaluating advisory…</p>';
+    function showFailure(message) {
+      const box = add(result, 'div', '', 'error');
+      add(box, 'strong', 'Check unavailable');
+      add(box, 'p', message);
+      const retry = add(box, 'button', 'Retry check', 'quiet');
+      retry.type = 'button';
+      retry.addEventListener('click', () => runEvaluation());
+    }
 
-        try {
-          const payload = exampleSelect.value
-            ? { exampleId: exampleSelect.value, simulateFailure }
-            : {
-                text: textInput.value,
-                title: titleInput.value,
-                simulateFailure,
-              };
-
-          const res = await fetch('/api/check', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-          });
-          const data = await res.json();
-          if (!res.ok) {
-            throw new Error(data.error || `HTTP ${res.status}`);
-          }
-
-          const isUntrusted = data.inputLabel === 'USER_PROVIDED_UNTRUSTED';
-          const citationsHtml =
-            data.supportingCitations && data.supportingCitations.length > 0
-              ? data.supportingCitations
-                  .map((c) => `<div class="cite">"${esc(c)}"</div>`)
-                  .join('')
-              : '<div class="muted">No verbatim citation returned.</div>';
-
-          const errorBanner = !data.modelValid
-            ? `<div class="error-banner">
-                 <strong>Groq Validation / API Failure (Fail-Closed to HOLD):</strong>
-                 <div>${esc(data.modelValidationError)}</div>
-                 <div style="margin-top:8px">
-                   <button type="button" id="retry-btn">Retry Evaluation</button>
-                 </div>
-               </div>`
-            : '';
-
-          resultArea.innerHTML = `
-            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px">
-              <span class="badge ${isUntrusted ? 'hold' : 'ok'}">${esc(data.inputLabel)}</span>
-              <span class="badge ${badgeClass(data.modelRecommendation)}">Model: ${esc(data.modelRecommendation)}</span>
-              <span class="badge ${badgeClass(data.combinedOutcome)}">Combined: ${esc(data.combinedOutcome)}</span>
-            </div>
-            <div class="kv" style="margin-bottom:8px">
-              <div class="kv-label">Deterministic Policy Outcome</div>
-              <div class="kv-val">${esc(data.policyOutcome.publicResult)} / ${esc(data.policyOutcome.privateOutcome)} (${esc((data.policyOutcome.reasons || []).join(', '))})</div>
-            </div>
-            <div>
-              <div class="kv-label">Verbatim Supporting Citations</div>
-              ${citationsHtml}
-            </div>
-            ${errorBanner}
-          `;
-
-          const retryBtn = document.getElementById('retry-btn');
-          if (retryBtn) {
-            retryBtn.addEventListener('click', () => runEvaluation(false));
-          }
-        } catch (err) {
-          resultArea.innerHTML = `<div class="error-banner">Request error: ${esc(err.message)}</div>`;
-        } finally {
-          checkBtn.disabled = false;
-          simFailBtn.disabled = false;
-        }
+    async function runEvaluation(simulateFailure = false) {
+      result.hidden = false;
+      result.replaceChildren();
+      if (!exampleSelect.value && !textInput.value.trim()) {
+        add(result, 'p', 'Paste a notice or load an example first.', 'scope');
+        textInput.focus();
+        return;
       }
+      checkBtn.disabled = simFailBtn.disabled = true;
+      checkBtn.textContent = 'Checking…';
+      add(result, 'p', 'Checking the advisory…', 'scope');
 
-      checkBtn.addEventListener('click', () => runEvaluation(false));
-      simFailBtn.addEventListener('click', () => runEvaluation(true));
+      try {
+        const payload = exampleSelect.value
+          ? { exampleId: exampleSelect.value, simulateFailure }
+          : { text: textInput.value, title: titleInput.value, simulateFailure };
+        const response = await fetch('/api/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'The server returned HTTP ' + response.status + '.');
+        result.replaceChildren();
 
-      loadInfo();
-    </script>
-  </body>
+        const heading = add(result, 'div', '', 'decision');
+        add(heading, 'h2', 'Decision');
+        add(heading, 'span', readable(data.combinedOutcome), data.combinedOutcome === 'ELIGIBLE_UNDER_POLICY' ? 'tag ok' : 'tag');
+        add(result, 'p', readable(data.inputLabel), 'scope');
+        const rows = add(result, 'dl');
+        for (const [label, value] of [
+          ['Model recommendation', readable(data.modelRecommendation)],
+          ['Policy outcome', readable(data.policyOutcome.privateOutcome)],
+        ]) {
+          const row = add(rows, 'div');
+          add(row, 'dt', label);
+          add(row, 'dd', value);
+        }
+        const reasons = data.policyOutcome.reasons ?? [];
+        if (reasons.length) add(result, 'p', reasons.map(readable).join(' · '), 'scope');
+        for (const citation of data.supportingCitations ?? []) add(result, 'blockquote', '“' + citation + '”');
+        if (!data.modelValid) showFailure(data.modelValidationError || 'Groq returned an invalid result.');
+      } catch (error) {
+        result.replaceChildren();
+        showFailure(error.message);
+      } finally {
+        checkBtn.disabled = simFailBtn.disabled = false;
+        checkBtn.textContent = 'Check advisory';
+      }
+    }
+
+    byId('notice-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      runEvaluation();
+    });
+    simFailBtn.addEventListener('click', () => runEvaluation(true));
+    loadInfo();
+  </script>
+</body>
 </html>
