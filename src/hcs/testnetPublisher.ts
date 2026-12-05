@@ -23,8 +23,8 @@ import {
 } from './auditStore.js';
 
 export const HCS_DEFAULT_OPERATOR_ACCOUNT_ID = '0.0.11745810';
-export const HCS_TOPIC_CREATE_FEE_CAP_HBAR = '0.25';
-export const HCS_MESSAGE_SUBMIT_FEE_CAP_HBAR = '0.05';
+export const HCS_TOPIC_CREATE_FEE_CAP_HBAR = '0.46';
+export const HCS_MESSAGE_SUBMIT_FEE_CAP_HBAR = '0.018';
 
 export interface HcsTopicMessageEntry {
   sequenceNumber: number;

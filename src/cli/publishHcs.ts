@@ -117,9 +117,7 @@ export async function runPublishHcsCli(
           submitKey: `${HCS_DEFAULT_OPERATOR_ACCOUNT_ID} ECDSA public key`,
         },
         feeEstimateAndCap: {
-          topicCreateEstimateHbar: '0.05-0.20 HBAR',
-          messageSubmitEstimateHbar: '0.002-0.01 HBAR (2 messages)',
-          totalEstimatedHbar: '0.052-0.21 HBAR',
+          estimateNote: 'The SDK caps are enforced per transaction. Recheck current network fees before publishing.',
           sdkMaxFeeCaps: {
             topicCreateCapHbar: HCS_TOPIC_CREATE_FEE_CAP_HBAR,
             perMessageCapHbar: HCS_MESSAGE_SUBMIT_FEE_CAP_HBAR,

@@ -147,3 +147,19 @@
 - A future retry would need approval to revise the per-transaction caps. Proposed maximums of **0.46 test HBAR for creation** and **0.018 test HBAR per message** leave the maximum cumulative charge, including the failed attempt, at **0.49814653 test HBAR**. Recheck the live estimate before submitting and archive the failed receipt. Preserve the audit database and existing swap receipt.
 
 [Rejected Testnet transaction](https://hashscan.io/testnet/transaction/0.0.11745810-1796509400-600847255) · [Hedera fee estimation documentation](https://hedera.com/blog/hip-1261-a-developer-guide-to-simple-fees/)
+
+## 7. Published and Independently Verified on Testnet (2026-12-06)
+
+After approval, the publisher archived both earlier attempts in the audit database and created exactly one Testnet topic. The remaining CLI fee ceiling was `0.49785347 HBAR` after deducting the failed transaction’s charge. The SDK caps were `0.46 HBAR` for creation and `0.018 HBAR` per message.
+
+| On-chain record | Transaction ID | Actual fee (test HBAR) |
+| --- | --- | ---: |
+| Create topic `0.0.11752691` | `0.0.11745810-1796509613-399163382` | 0.42930737 |
+| Sequence 1 · retrospective HOLD | `0.0.11745810-1796509613-682511181` | 0.01290325 |
+| Sequence 2 · retrospective EXECUTE | `0.0.11745810-1796509614-974298008` | 0.01399798 |
+
+Mirror Node returned two messages. Both matched the canonical record bytes and the SHA-256 recorded in SQLite. The HOLD record has no swap hash. The EXECUTE record links the original confirmed Gate 4 swap. The records were published retrospectively from the labeled advisory replay.
+
+The successful publication cost **0.45620860 test HBAR**. Including the earlier failed transaction, actual spend was **0.45835513 test HBAR** against the approved **0.5** ceiling.
+
+[HashScan topic](https://hashscan.io/testnet/topic/0.0.11752691) · [Mirror Node messages](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11752691/messages?order=asc)
