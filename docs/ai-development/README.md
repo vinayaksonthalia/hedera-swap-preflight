@@ -12,5 +12,8 @@ These are copies of the available project-specific research prompt, implementati
 | [Implementation plan and kickoff prompt](14_hedera_antigravity_implementation_plan.md) | Build stages and passing evidence |
 | [Workbench build prompt](workbench-build-prompt.md) | Read-only interface and its verification criteria |
 | [Follow-up build prompt excerpts](follow-up-build-prompts.md) | HCS, durable intents, operator review, and recovery isolation |
+| [Supervised settlement and judging handoff](supervised-settlement-prompts.md) | Later build instructions, verification criteria, approval boundaries, and demo production |
 
-[Build log](../build-log.md) records the subsequent implementation decisions, including the switch to Groq, the read-only advisory checker, and the web workbench. The table covers the project files recovered from the workspace and selected project prompts recovered from the conversation. Some archived documents refer to files in the broader research workspace. The remaining follow-up prompts sent in chat should be added from the original chats when available. The build log summarizes outcomes and does not serve as a verbatim chat export.
+Antigravity and Codex assisted with implementation and tests across `src/` and `test/`, the workbench UI, benchmark fixtures and commands, and documentation. Claude and Gemini provided design and judging feedback. Groq and local Ollama were used for advisory evaluation. Codex assisted with screen capture, editing, and captions for the demo. The builder selected the product direction, set the spend boundary, explicitly approved the Testnet write steps, and recorded the narration.
+
+The [build log](../build-log.md) records implementation decisions and results. This archive contains project files and recovered build instructions. It is a partial archive of the working chats.

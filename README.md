@@ -22,7 +22,9 @@ On topic `0.0.11752691`, the verified order is **HOLD #3 → swap → SETTLED #4
 
 [Recorded supervised run evidence reference](https://github.com/vinayaksonthalia/hedera-swap-preflight/blob/43048d85d455d488a3aa6ff0cc7996e4d20cccae/src/web/recordedSupervisedRun.ts)
 
-![Workbench showing verified HOLD #3, swap, and SETTLED #4](docs/supervised-settlement-1796547937216.jpg)
+![Live workbench capture showing the verification of HOLD #3, the swap, and SETTLED #4](docs/workbench-demo.gif)
+
+[Still image of the verified settlement](docs/supervised-settlement-1796547937216.jpg)
 
 The offline refusal test presents a mock HOLD to the live gate and gets `LIVE_HOLD_NOT_MIRROR_CONFIRMED` and asserts zero signatures and HCS writes. The [demo script](docs/demo-script.md) shows the read-only walkthrough.
 
@@ -41,7 +43,7 @@ Verification uses public Mirror Node reads and the checked-in evidence reference
 | Layer | Component | Responsibility |
 | --- | --- | --- |
 | **Model Adapter** (`src/adapters/model.ts`) | **Groq `openai/gpt-oss-20b`** (`reasoning_effort: "low"`, `temperature: 0`, strict `json_schema`, no Ollama/OpenRouter fallback) | Interprets advisory prose **only**: incident status, affected route, cleared scope, and verbatim `supportingText` citations. Sees only route summary + notice text (zero keys, recipient, amount, or `trustedSources`). |
-| **Boundary Validator** (`validateModelOutput`) | Deterministic boundary | Enforces strict 6-field JSON schema, verifies every `relevantNoticeIds` exists, verifies every `supportingText` is a verbatim substring of the notice, and fails closed to `HOLD` on timeout, HTTP 429, API error, or missing citation. |
+| **Boundary Validator** (`validateModelOutput`) | Deterministic boundary | Checks expected fields, rejects unknown notice IDs, and checks that excerpts appear verbatim in the supplied notices. It does not bind each excerpt to a particular ID or verify its interpretation. Provider errors and invalid output produce `HOLD`. |
 | **Policy Engine** (`src/preflight/evaluator.ts`) | `evaluateAdvisoryState` (pure TS) | Enforces `trustedSources` allowlist, `revision`/`publishedAt` ordering, equal-revision contradiction detection, staleness (`staleAfterSeconds`), and occurrence `expiry`. |
 | **Preflight & Quote Binding** (`src/preflight/`, `src/testnet/runner.ts`) | `units.ts`, `validation.ts`, `executeWithModelGate` | Pins Chain ID `296`, Router `0.0.19264`, `WHBAR 0.0.15058 -> SAUCE 0.0.1183558`, `0.1 HBAR` (`10^17` weibars tx value vs `10^7` WHBAR quote units), timestamps the live quote at fetch, checks its age against the current clock and validates `minOut` before signing, and enforces the configured fee ceiling. |
 | **Durable Store & Signer** (`src/testnet/occurrenceStore.ts`, `liveAdapter.ts`) | `node:sqlite` (`DatabaseSync`, WAL, `BEGIN IMMEDIATE`) | Atomically claims `occurrenceKey`, persists `before_sauce_units`, `txHash`, `nonce`, and `BROADCAST_ATTEMPTED` **before** broadcast, and reconciles by `txHash` + Mirror Node `token_transfers` on restart with zero duplicate signing. |
@@ -80,6 +82,8 @@ Verification uses public Mirror Node reads and the checked-in evidence reference
 ---
 
 ## Benchmark & Demo Evidence Summary
+
+The paced [24-case challenge rerun](docs/challenge-benchmark.md) scored **24/24** for rules and for model plus policy, including **12/12** on the held-out cases for each. The model cites advisory text. The evaluation found no accuracy lift.
 
 ### 1. Frozen 16-Case Benchmark (`openai/gpt-oss-20b` vs. Rules Baseline)
 - **Result**: **16/16** combined policy+model vs **16/16** deterministic rules baseline — an **honest tie** (no measured accuracy lift is claimed).

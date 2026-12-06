@@ -8,7 +8,7 @@
 ## 1. Benchmark Configuration
 
 - **Command**: `npm run benchmark:challenge` (`NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem tsx src/cli/benchmarkChallenge.ts`)
-- **Fixture Set**: `test/fixtures/challenge-cases.ts` (`24` cases: `12` `development` + `12` `held-out`, `24` distinct `incidentFamily` values — zero leakage across splits; verified by `test/challenge-cases.test.ts`)
+- **Fixture Set**: `test/fixtures/challenge-cases.ts` (`24` cases: `12` `development` + `12` `held-out`). The assigned `incidentFamily` IDs are disjoint across splits, as checked by `test/challenge-cases.test.ts`. Both splits contain some of the same scenario types.
 - **Model**: Groq `openai/gpt-oss-20b` (`reasoning_effort: "low"`, `temperature: 0`, strict `json_schema`, `1200ms` pacing between calls)
 - **Target Route**: Pinned SaucerSwap V1 Testnet (`chainId: 296`, router `0.0.19264`, `WHBAR 0.0.15058 -> SAUCE 0.0.1183558`, recipient `0.0.11745810`)
 - **Historical Sources Cited** (never treating Mainnet/V2 history as V1 Testnet clearance):
@@ -92,7 +92,7 @@
 
 - `npm run build` (`tsc`): Exited `0`.
 - `npm run typecheck` (`tsc --noEmit`): Exited `0`.
-- `npm test` (offline): **114/114 passed** across **21 suites** (including `test/challenge-cases.test.ts` verifying 24 cases, 12/12 split integrity, zero `incidentFamily` leakage, and `24/24` rules baseline).
+- `npm test` (offline): **114/114 passed** across **21 suites** at this benchmark checkpoint, including the 12/12 split sizes, disjoint assigned `incidentFamily` IDs, and `24/24` rules baseline.
 
 ---
 

@@ -29,5 +29,10 @@
     "@types/node": "^22.10.0",
     "tsx": "^4.19.3",
     "typescript": "^5.7.3"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "1.13.6",
+    "protobufjs@<8": "7.6.6",
+    "protobufjs@>=8": "8.6.6"
   }
 }

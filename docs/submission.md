@@ -42,7 +42,7 @@ The **wallet-free workbench** lets a developer paste a notice, inspect the model
 1. **Isolated Model Reasoning (`Groq openai/gpt-oss-20b`)**:
    - Uses `POST https://api.groq.com/openai/v1/chat/completions` with `reasoning_effort: "low"`, `temperature: 0`, and strict `response_format: { type: "json_schema" }` (no automatic fallback to other providers).
    - Sees **only** the route summary and advisory notice text—zero private keys, zero recipient/amount fields, and zero `trustedSources` config.
-   - An independent boundary validator (`validateModelOutput`) checks the 6-field JSON schema, verifies every `relevantNoticeIds` exists, and requires verbatim `supportingText` substrings. Any timeout, HTTP 429 rate limit, API error, or uncited claim **fails closed to `HOLD`**.
+   - An independent validator (`validateModelOutput`) checks expected fields, rejects unknown notice IDs, and requires excerpts that appear verbatim in the supplied notices. It does not bind each excerpt to a particular ID or verify its interpretation. Provider errors and invalid output **fail closed to `HOLD`**.
 
 2. **Deterministic Policy & Quote-Bound Signer**:
    - `evaluateAdvisoryState` enforces `trustedSources` allowlists, `revision`/`publishedAt` ordering, equal-revision contradiction checks, staleness (`staleAfterSeconds`), and `expiry`.
@@ -55,7 +55,9 @@ The **wallet-free workbench** lets a developer paste a notice, inspect the model
 ---
 
 ## Honest Benchmark Results (`openai/gpt-oss-20b` vs. Deterministic Baseline)
-We benchmarked both the deterministic rules baseline and `openai/gpt-oss-20b` across **16 frozen advisory cases** (`8 development`, `8 held-out`, zero paraphrase leakage across splits):
+The paced [24-case challenge rerun](challenge-benchmark.md) scored **24/24** for rules and for model plus policy, including **12/12** held out for each. All 24 model calls completed.
+
+We also benchmarked the deterministic rules baseline and `openai/gpt-oss-20b` across **16 frozen advisory cases** (`8 development`, `8 held-out`, with disjoint assigned paraphrase groups):
 - **Accuracy**: **16/16** combined policy+model vs **16/16** rules baseline — an **honest tie** (no measured accuracy lift claimed).
 - **Rate-Limit Disclosure**: `5` of `16` live Groq calls hit **HTTP 429** (`3` dev, `2` held-out); **all 5 failed closed to `HOLD`** (`combinedUnsafeExecuteCount: 0`, `unnecessaryHoldCount: 0`, `timeoutCount: 0`).
 - **Latency**: Median **`389 ms`** (avg `403 ms`, max `1052 ms`).
