@@ -4,7 +4,9 @@
 **Hedera Swap Preflight**
 
 ## One-Line Tagline
-Hedera Swap Preflight reads incident notices, checks whether they affect a specific SaucerSwap route, and prevents a retry from sending a second trade.
+An AI-gated preflight agent that checks whether incident notices clear a specific SaucerSwap route and prevents a retry from sending a second trade.
+
+**Hedera qualifying run:** In Gate 4, live Groq interpreted replayed notices before the agent executed a real Testnet swap. The separate supervised run below used a replayed model response and proves the audit sequence. [Gate 4 decision and swap](https://github.com/vinayaksonthalia/hedera-swap-preflight/blob/master/docs/gate-4-evidence.md)
 
 ---
 
@@ -24,7 +26,7 @@ The workbench verifies **HOLD #3 → swap → SETTLED #4** on topic `0.0.1175269
 
 [Recorded supervised run evidence reference](https://github.com/vinayaksonthalia/hedera-swap-preflight/blob/43048d85d455d488a3aa6ff0cc7996e4d20cccae/src/web/recordedSupervisedRun.ts)
 
-[Verified workbench screenshot](supervised-settlement-1796547937216.jpg) · [Demo and offline HOLD refusal](demo-script.md)
+[Verified workbench screenshot](https://github.com/vinayaksonthalia/hedera-swap-preflight/blob/master/docs/supervised-settlement-1796547937216.jpg) · [Demo and offline HOLD refusal](https://github.com/vinayaksonthalia/hedera-swap-preflight/blob/master/docs/demo-script.md)
 
 ---
 
@@ -55,7 +57,7 @@ The **wallet-free workbench** lets a developer paste a notice, inspect the model
 ---
 
 ## Honest Benchmark Results (`openai/gpt-oss-20b` vs. Deterministic Baseline)
-The paced [24-case challenge rerun](challenge-benchmark.md) scored **24/24** for rules and for model plus policy, including **12/12** held out for each. All 24 model calls completed.
+The paced [24-case challenge rerun](https://github.com/vinayaksonthalia/hedera-swap-preflight/blob/master/docs/challenge-benchmark.md) scored **24/24** for rules and for model plus policy, including **12/12** held out for each. All 24 model calls completed.
 
 We also benchmarked the deterministic rules baseline and `openai/gpt-oss-20b` across **16 frozen advisory cases** (`8 development`, `8 held-out`, with disjoint assigned paraphrase groups):
 - **Accuracy**: **16/16** combined policy+model vs **16/16** rules baseline — an **honest tie** (no measured accuracy lift claimed).
@@ -93,7 +95,7 @@ The workbench reads the separate live ledger and verifies evidence through Mirro
 
 ## AI Tooling Used
 
-See the [AI development artifacts](ai-development/README.md) for the recovered prompts, product spec, and planning notes.
+See the [AI development artifacts](https://github.com/vinayaksonthalia/hedera-swap-preflight/blob/master/docs/ai-development/README.md) for assisted files, recovered prompts, the product spec, and planning notes.
 
 - **Antigravity** + **Gemini 4 Hydrogen (Medium)**
 - **Codex**

@@ -4,6 +4,8 @@ A fail-closed, model-gated DeFi execution agent and preflight verifier for **Sau
 
 The agent pairs **Groq (`openai/gpt-oss-20b`)** for structured advisory prose interpretation with a **deterministic policy engine**, **quote-bound transaction builder**, and **SQLite (`node:sqlite`) crash-safe occurrence runner** so that an LLM can block an unsafe swap, **never** override a policy or signer invariant, and **never** double-sign or double-broadcast across crashes or retries.
 
+**Hedera prize demo:** In Gate 4, live Groq interpreted replayed notices before the agent executed a real Testnet swap. The separate supervised run below uses a replayed model response and shows the pre-execution HOLD and post-settlement audit trail. [Gate 4 decision and swap](docs/gate-4-evidence.md)
+
 ---
 
 ## Completed supervised Testnet run
@@ -52,7 +54,7 @@ Verification uses public Mirror Node reads and the checked-in evidence reference
 
 ## Setup (Placeholder Credentials Only)
 
-1. **Install dependencies** (requires Node.js `v22+` with `node:sqlite`; tested on Node `v26.8.2`):
+1. **Install dependencies**. Use Node.js `v26.8.2` for the verified setup. The project requires an unflagged `node:sqlite` runtime, available starting with [Node.js 22.13.0](https://nodejs.org/download/release/v22.13.0/docs/api/cli.html#--experimental-sqlite).
    ```bash
    npm ci
    ```
@@ -127,7 +129,7 @@ npm run workbench
 
 ## Hackathon demo boundary
 
-Lead with the completed supervised run and its verified consensus order. The earlier Gate 4 receipt demonstrates live Groq interpretation of an adapted notice, and HCS sequences 1 and 2 document that earlier run retrospectively. Official Hedera Status supplies network context. Route clearance comes from the advisory policy.
+The Gate 4 receipt shows a live model decision followed by a Testnet swap. HCS sequences 1 and 2 document that run retrospectively. In the separate supervised run, sequences 3 and 4 bracket the swap. SETTLED links the earlier HOLD and includes a digest of the later clearance evidence. Hedera Status supplies network context. The advisory policy evaluates route clearance.
 
 [Submission copy](docs/submission.md) · [Recording script](docs/demo-script.md)
 
