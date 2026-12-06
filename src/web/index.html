@@ -71,6 +71,7 @@
     .transfer dd { color: var(--violet); font-size: .96rem; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
     #pending-purchase, #pending-purchase .transfer > div, #pending-purchase dd, #pending-purchase .timeline li,
     #pending-card, #pending-card dd, #pending-card .timeline li { overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
+    #pending-purchase dt { white-space: nowrap; word-break: normal; overflow-wrap: normal; flex-shrink: 0; }
     .transfer > div:nth-child(2) dd { font-size: 1.13rem; }
     .duplicate-proof { margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: #faf5f1; font-size: .86rem; }
     .duplicate-proof p { color: var(--muted); font-size: .8rem; }
@@ -517,6 +518,10 @@
 
       if (view.duplicateIgnored) {
         byId('intent-note').textContent = 'Duplicate operator replay ignored — already READY_FOR_REVIEW (0 new transitions).';
+      } else if (view.stalePreflight) {
+        byId('intent-note').textContent =
+          'Held (' + (view.staleReason || 'PREFLIGHT_EXPIRED') + '): ' +
+          (view.recoveryAction || 'Start a fresh demo purchase or re-run operator-reviewed clearance.');
       } else if (view.modelUnavailable) {
         byId('intent-note').textContent = 'Model interpretation unavailable (fail-closed to Hold): ' + (view.errorReason || '');
       } else if (view.errorReason) {
@@ -573,7 +578,7 @@
       })
     );
     byId('intent-replay-btn').addEventListener('click', () => callIntentAction('/api/workbench-intent/evaluate', { kind: 'operator_replay' }));
-    byId('intent-expired-btn').addEventListener('click', () => callIntentAction('/api/workbench-intent/evaluate', { kind: 'operator_replay', ttlMs: 0 }));
+    byId('intent-expired-btn').addEventListener('click', () => callIntentAction('/api/workbench-intent/evaluate', { kind: 'operator_replay', simulateExpired: true }));
     byId('intent-fail-btn').addEventListener('click', () => callIntentAction('/api/workbench-intent/evaluate', { kind: 'operator_replay', simulateFailure: true }));
 
     loadInfo();

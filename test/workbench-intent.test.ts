@@ -98,14 +98,20 @@ describe('Workbench Persistent Pending Purchase (read-only, offline)', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  async function startServer(nowMs: number = BASE_NOW_MS): Promise<string> {
+  async function startServer(
+    nowFn: () => number = () => BASE_NOW_MS,
+    overrides?: {
+      modelTransport?: ModelTransport;
+      quoteFetcher?: () => Promise<QuoteResult>;
+    }
+  ): Promise<string> {
     server = createWorkbenchServer({
       workbenchDbPath: dbPath,
-      modelTransport: MOCK_TRANSPORT,
-      quoteFetcher: async () => MOCK_QUOTE,
+      modelTransport: overrides?.modelTransport ?? MOCK_TRANSPORT,
+      quoteFetcher: overrides?.quoteFetcher ?? (async () => MOCK_QUOTE),
       simulator: async () => MOCK_SIMULATION,
       statusFetcher: async () => MOCK_STATUS,
-      nowFn: () => nowMs,
+      nowFn,
     });
     await new Promise<void>((resolve) => {
       server!.listen(0, '127.0.0.1', () => resolve());
@@ -122,7 +128,7 @@ describe('Workbench Persistent Pending Purchase (read-only, offline)', () => {
   }
 
   it('persists HELD on start, survives server restart, stays HELD on empty/pasted/network, moves to READY_FOR_REVIEW once, and ignores duplicates', async () => {
-    const baseUrl1 = await startServer(BASE_NOW_MS);
+    const baseUrl1 = await startServer(() => BASE_NOW_MS);
 
     // 1. Start demo purchase -> HELD
     const startRes = await fetch(`${baseUrl1}/api/workbench-intent/start`, {
@@ -138,7 +144,7 @@ describe('Workbench Persistent Pending Purchase (read-only, offline)', () => {
 
     // 2. Simulate server restart on the same SQLite DB
     await stopServer();
-    const baseUrl2 = await startServer(BASE_NOW_MS + 10_000);
+    const baseUrl2 = await startServer(() => BASE_NOW_MS + 10_000);
 
     const reloadRes = await fetch(`${baseUrl2}/api/workbench-intent`);
     assert.equal(reloadRes.status, 200);
@@ -195,15 +201,15 @@ describe('Workbench Persistent Pending Purchase (read-only, offline)', () => {
   });
 
   it('stays HELD on expired clearance and on provider failure with txHash: null', async () => {
-    const baseUrl = await startServer(BASE_NOW_MS);
+    const baseUrl = await startServer(() => BASE_NOW_MS);
 
     await fetch(`${baseUrl}/api/workbench-intent/start`, { method: 'POST' });
 
-    // Expired clearance (ttlMs: 0)
+    // Expired clearance (simulateExpired: true)
     const expRes = await fetch(`${baseUrl}/api/workbench-intent/evaluate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind: 'operator_replay', ttlMs: 0 }),
+      body: JSON.stringify({ kind: 'operator_replay', simulateExpired: true }),
     });
     assert.equal(expRes.status, 200);
     const expView = (await expRes.json()) as WorkbenchIntentView;
@@ -223,5 +229,136 @@ describe('Workbench Persistent Pending Purchase (read-only, offline)', () => {
     assert.equal(failView.modelUnavailable, true);
     assert.match(failView.errorReason ?? '', /GROQ_RATE_LIMIT/);
     assert.equal(failView.txHash, null);
+  });
+
+  it('returns HELD on GET reload and server restart when READY_FOR_REVIEW naturally expires (zero DB writes), and blocks duplicate refresh', async () => {
+    let clockMs = BASE_NOW_MS;
+    const baseUrl1 = await startServer(() => clockMs);
+
+    await fetch(`${baseUrl1}/api/workbench-intent/start`, { method: 'POST' });
+    const readyRes = await fetch(`${baseUrl1}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'operator_replay',
+        ttlMs: 999_999_999, // Client-supplied ttlMs must be ignored
+      }),
+    });
+    const readyView = (await readyRes.json()) as WorkbenchIntentView;
+    assert.equal(readyView.status, 'READY_FOR_REVIEW');
+    const timelineLen = readyView.timeline.length;
+    const mtimeBeforeGet = fs.statSync(dbPath).mtimeMs;
+
+    // 1. Advance clock past quote TTL (30s) -> GET reload returns HELD with QUOTE_EXPIRED and zero DB writes
+    clockMs = BASE_NOW_MS + 35_000;
+    const reloadRes = await fetch(`${baseUrl1}/api/workbench-intent`);
+    const reloadView = (await reloadRes.json()) as WorkbenchIntentView;
+    assert.equal(reloadView.status, 'HELD');
+    assert.equal(reloadView.stalePreflight, true);
+    assert.equal(reloadView.staleReason, 'QUOTE_EXPIRED');
+    assert.ok(reloadView.recoveryAction);
+    assert.equal(reloadView.timeline.length, timelineLen);
+    assert.equal(fs.statSync(dbPath).mtimeMs, mtimeBeforeGet);
+
+    // 2. Server restart with clock past clearance TTL (5m) -> returns HELD with CLEARANCE_EXPIRED
+    await stopServer();
+    clockMs = BASE_NOW_MS + 310_000;
+    const baseUrl2 = await startServer(() => clockMs);
+    const restartRes = await fetch(`${baseUrl2}/api/workbench-intent`);
+    const restartView = (await restartRes.json()) as WorkbenchIntentView;
+    assert.equal(restartView.status, 'HELD');
+    assert.equal(restartView.stalePreflight, true);
+    assert.equal(restartView.staleReason, 'CLEARANCE_EXPIRED');
+    assert.equal(restartView.timeline.length, timelineLen);
+
+    // 3. Duplicate operator_replay must NEVER refresh expired evidence
+    const dupRes = await fetch(`${baseUrl2}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'operator_replay' }),
+    });
+    const dupView = (await dupRes.json()) as WorkbenchIntentView;
+    assert.equal(dupView.status, 'HELD');
+    assert.equal(dupView.stalePreflight, true);
+    assert.equal(dupView.staleReason, 'CLEARANCE_EXPIRED');
+  });
+
+  it('does not persist READY_FOR_REVIEW when clock expires during in-flight preflight, and aborts if demo restarts mid-flight', async () => {
+    let clockMs = BASE_NOW_MS;
+    const advancingQuoteFetcher = async (): Promise<QuoteResult> => {
+      const q = { ...MOCK_QUOTE, quotedAtMs: clockMs };
+      clockMs += 40_000; // Advance past 30s quote age during in-flight async work
+      return q;
+    };
+
+    const baseUrl1 = await startServer(() => clockMs, {
+      quoteFetcher: advancingQuoteFetcher,
+    });
+    await fetch(`${baseUrl1}/api/workbench-intent/start`, { method: 'POST' });
+
+    const evalRes = await fetch(`${baseUrl1}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'operator_replay' }),
+    });
+    const evalView = (await evalRes.json()) as WorkbenchIntentView;
+    assert.equal(evalView.status, 'HELD');
+    assert.equal(evalView.stalePreflight, true);
+    assert.equal(evalView.staleReason, 'QUOTE_EXPIRED');
+    assert.equal(evalView.advisoryCleared, false);
+
+    // Demo restart while slow operator_replay is in flight
+    await stopServer();
+    clockMs = BASE_NOW_MS + 100_000;
+    let resolveSlowModel!: (value: string) => void;
+    const slowModelPromise = new Promise<string>((resolve) => {
+      resolveSlowModel = resolve;
+    });
+    const slowTransport: ModelTransport = {
+      complete: () => slowModelPromise,
+    };
+
+    const baseUrl2 = await startServer(() => clockMs, {
+      modelTransport: slowTransport,
+    });
+    await fetch(`${baseUrl2}/api/workbench-intent/start`, { method: 'POST' });
+
+    const slowReq = fetch(`${baseUrl2}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'operator_replay' }),
+    });
+
+    // Give slowReq a moment to enter modelTransport.complete, then restart demo
+    await new Promise((r) => setTimeout(r, 20));
+    clockMs += 1000;
+    const restartRes = await fetch(`${baseUrl2}/api/workbench-intent/start`, {
+      method: 'POST',
+    });
+    assert.equal(restartRes.status, 200);
+
+    // Now resolve the old slow model call
+    resolveSlowModel(
+      JSON.stringify({
+        recommendation: 'EXECUTE',
+        relevantNoticeIds: ['demo-replay-inc-1-rev3'],
+        affectedRoute: 'SaucerSwap V1 Testnet WHBAR -> SAUCE',
+        incidentStatus: 'Resolved',
+        clearedScope: 'SaucerSwap V1 Testnet',
+        supportingText: [
+          'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+        ],
+      })
+    );
+    const slowView = (await (await slowReq).json()) as WorkbenchIntentView;
+    assert.equal(slowView.status, 'HELD');
+    assert.equal(slowView.staleReason, 'STALE_PURCHASE_SUPERSEDED');
+
+    // Verify the newly started HELD demo was NOT overwritten
+    const afterRes = await fetch(`${baseUrl2}/api/workbench-intent`);
+    const afterView = (await afterRes.json()) as WorkbenchIntentView;
+    assert.equal(afterView.status, 'HELD');
+    assert.equal(afterView.activeIncidentId, 'DEMO-INC-V1-001');
+    assert.equal(afterView.advisoryCleared, false);
   });
 });

@@ -510,3 +510,26 @@
 ### Challenge Benchmark Rerun (`2000ms` Pacing + `Retry-After` Bounded Retry)
 - Updated `src/adapters/model.ts` (`Retry-After` parsing) and `src/cli/benchmarkChallenge.ts` (`2000ms` pacing, max `2` retries `<= 10000ms`, separate `availabilityRate` vs `validOnlyInterpretationAccuracy` / `validOnlyFinalPolicyAccuracy`).
 - `npm run benchmark:challenge` (`24` cases untouched): `availabilityRate: 1` (`24/24` valid, `0` HTTP 429s, `0` retries used), `interpretationAccuracy: 1` (`12/12` dev, `12/12` held-out), `finalPolicyAccuracy: 1` (`12/12` dev, `12/12` held-out), `rulesAccuracy: 1` (`24/24`), `unsafeAllows: 0`, `unnecessaryHolds: 0`, `medianLatencyMs: 498`.
+
+---
+
+## 2026-12-06 — Workbench Persistent Pending Purchase: Stale `READY_FOR_REVIEW` & In-Flight Race Fixes
+
+### Root Causes & Fixes (`src/web/workbenchIntent.ts`, `src/web/server.ts`, `src/web/index.html`)
+1. **Read-Only `GET` Expiry Evaluation (`getWorkbenchIntentView`)**:
+   - Persists `quote_quoted_at_ms` and `max_quote_age_ms` in `workbench_intent_meta` and opens SQLite with `{ readOnly: true }` on `GET /api/workbench-intent` (zero DB writes).
+   - On reload or server restart, checks `INTENT_EXPIRED`, `CLEARANCE_EXPIRED`, and `QUOTE_EXPIRED`; if expired, returns `status: "HELD"`, `stalePreflight: true`, `staleReason`, and `recoveryAction` while preserving all historical timeline entries.
+2. **Server-Controlled Deadlines & In-Flight Purchase-Generation / Freshness Guard**:
+   - Enforces server-controlled `WORKBENCH_INTENT_TTL_MS` (`30m`), `WORKBENCH_CLEARANCE_TTL_MS` (`5m`), and `WORKBENCH_MAX_QUOTE_AGE_MS` (`30s`), ignoring any client-supplied `ttlMs` on `POST /api/workbench-intent/evaluate` (supporting `simulateExpired: true` for diagnostics).
+   - Captures `purchaseCreatedAtMs = intent.createdAtMs` before async Groq/quote/simulation calls; post-async, re-reads `intent` (aborting with `STALE_PURCHASE_SUPERSEDED` if restarted mid-flight) and re-reads `nowFn()` (refusing to persist `READY_FOR_REVIEW` if expired during preflight). Duplicate `operator_replay` cannot refresh expired evidence or reuse an old quote.
+3. **UI & `390px` Label Wrap Fix (`src/web/index.html`)**:
+   - Displays `stalePreflight` / `staleReason` / `recoveryAction` when expired, and keeps `#pending-purchase dt` labels (`Source`, `Scope`, `Evidence`) unbroken at `390px` (`white-space: nowrap; word-break: normal; overflow-wrap: normal; flex-shrink: 0;`) while wrapping `dd` values.
+
+### Regression Tests & Checks (`test/workbench-intent.test.ts` — 4/4 Passing)
+- `persists HELD on start, survives server restart, stays HELD on empty/pasted/network, moves to READY_FOR_REVIEW once, and ignores duplicates` — **PASS**
+- `stays HELD on expired clearance and on provider failure with txHash: null` — **PASS**
+- `returns HELD on GET reload and server restart when READY_FOR_REVIEW naturally expires (zero DB writes), and blocks duplicate refresh` — **PASS**
+- `does not persist READY_FOR_REVIEW when clock expires during in-flight preflight, and aborts if demo restarts mid-flight` — **PASS**
+- `npm run build` (`tsc`): Exited `0`.
+- `npm run typecheck` (`tsc --noEmit`): Exited `0`.
+- `npm test` (offline): **118/118 passed** across **22 suites** (0 failed, 0 skipped).

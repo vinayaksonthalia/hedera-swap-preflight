@@ -469,7 +469,8 @@ export function createWorkbenchServer(options?: {
       }
 
       if (method === 'GET' && urlPath === '/api/workbench-intent') {
-        sendJson(res, 200, getWorkbenchIntentView(workbenchDbPath));
+        const nowMs = options?.nowFn ? options.nowFn() : Date.now();
+        sendJson(res, 200, getWorkbenchIntentView(workbenchDbPath, nowMs));
         return;
       }
 
@@ -494,19 +495,17 @@ export function createWorkbenchServer(options?: {
           });
           return;
         }
-        const nowMs =
+        const nowFn =
           typeof body.nowMs === 'number'
-            ? body.nowMs
-            : options?.nowFn
-              ? options.nowFn()
-              : Date.now();
+            ? () => body.nowMs as number
+            : options?.nowFn;
         const view = await evaluateWorkbenchIntentUpdate({
           dbPath: workbenchDbPath,
           kind: kind as WorkbenchUpdateKind,
           text: typeof body.text === 'string' ? body.text : undefined,
           title: typeof body.title === 'string' ? body.title : undefined,
-          ttlMs: typeof body.ttlMs === 'number' ? body.ttlMs : undefined,
-          nowMs,
+          nowFn,
+          simulateExpired: body.simulateExpired === true,
           simulateFailure: body.simulateFailure === true,
           modelTransport: options?.modelTransport,
           quoteFetcher: options?.quoteFetcher,

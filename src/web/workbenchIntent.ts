@@ -48,6 +48,11 @@ export const WORKBENCH_RECIPIENT_ACCOUNT_ID = '0.0.11745810';
 export const WORKBENCH_RECIPIENT_EVM =
   '0xa2Aa7789bcD1D1Bc1C401294F42D5bee58D2c113';
 export const WORKBENCH_FEE_CEILING_HBAR = '2.5';
+export const WORKBENCH_INTENT_TTL_MS = 30 * 60_000;
+export const WORKBENCH_CLEARANCE_TTL_MS = 300_000;
+export const WORKBENCH_MAX_QUOTE_AGE_MS = 30_000;
+export const WORKBENCH_RECOVERY_ACTION =
+  'Previous preflight is no longer current. Start a fresh demo purchase or re-run operator-reviewed clearance if the window is still active.';
 export const WORKBENCH_SCOPE_LABEL =
   'SaucerSwap V1 · Router 0.0.19264 · WHBAR -> SAUCE (Hedera Testnet 296)';
 
@@ -80,6 +85,9 @@ export interface WorkbenchIntentView {
   clearanceExpiresAtMs: number | null;
   duplicateIgnored?: boolean;
   modelUnavailable?: boolean;
+  stalePreflight?: boolean;
+  staleReason?: string | null;
+  recoveryAction?: string | null;
   errorReason?: string | null;
   timeline: IntentTimelineEntry[];
 }
@@ -106,6 +114,32 @@ interface WorkbenchMetaRow {
   evidence_text: string | null;
   expected_sauce_out: string | null;
   estimated_fee_hbar: string | null;
+  quote_quoted_at_ms: number | null;
+  max_quote_age_ms: number | null;
+}
+
+function ensureMetaTable(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS workbench_intent_meta (
+      intent_id TEXT PRIMARY KEY,
+      source_label TEXT NOT NULL,
+      evidence_text TEXT,
+      expected_sauce_out TEXT,
+      estimated_fee_hbar TEXT,
+      quote_quoted_at_ms INTEGER,
+      max_quote_age_ms INTEGER
+    );
+  `);
+  const cols = db
+    .prepare('PRAGMA table_info(workbench_intent_meta)')
+    .all() as unknown as Array<{ name: string }>;
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has('quote_quoted_at_ms')) {
+    db.exec('ALTER TABLE workbench_intent_meta ADD COLUMN quote_quoted_at_ms INTEGER;');
+  }
+  if (!names.has('max_quote_age_ms')) {
+    db.exec('ALTER TABLE workbench_intent_meta ADD COLUMN max_quote_age_ms INTEGER;');
+  }
 }
 
 function saveWorkbenchMeta(
@@ -114,30 +148,27 @@ function saveWorkbenchMeta(
 ): void {
   const db = new DatabaseSync(dbPath);
   try {
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS workbench_intent_meta (
-        intent_id TEXT PRIMARY KEY,
-        source_label TEXT NOT NULL,
-        evidence_text TEXT,
-        expected_sauce_out TEXT,
-        estimated_fee_hbar TEXT
-      );
-    `);
+    ensureMetaTable(db);
     db.prepare(
       `INSERT INTO workbench_intent_meta (
-        intent_id, source_label, evidence_text, expected_sauce_out, estimated_fee_hbar
-      ) VALUES (?, ?, ?, ?, ?)
+        intent_id, source_label, evidence_text, expected_sauce_out, estimated_fee_hbar,
+        quote_quoted_at_ms, max_quote_age_ms
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(intent_id) DO UPDATE SET
         source_label = excluded.source_label,
         evidence_text = excluded.evidence_text,
         expected_sauce_out = excluded.expected_sauce_out,
-        estimated_fee_hbar = excluded.estimated_fee_hbar`
+        estimated_fee_hbar = excluded.estimated_fee_hbar,
+        quote_quoted_at_ms = excluded.quote_quoted_at_ms,
+        max_quote_age_ms = excluded.max_quote_age_ms`
     ).run(
       meta.intent_id,
       meta.source_label,
       meta.evidence_text,
       meta.expected_sauce_out,
-      meta.estimated_fee_hbar
+      meta.estimated_fee_hbar,
+      meta.quote_quoted_at_ms,
+      meta.max_quote_age_ms
     );
   } finally {
     db.close();
@@ -149,7 +180,7 @@ function loadWorkbenchMeta(
   intentId: string
 ): WorkbenchMetaRow | null {
   if (!fs.existsSync(dbPath)) return null;
-  const db = new DatabaseSync(dbPath);
+  const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const tbl = db
       .prepare(
@@ -204,6 +235,32 @@ function buildOperatorReplayClearanceNotice(nowMs: number): AdvisoryNotice {
   };
 }
 
+function computeStaleReason(
+  intent: IntentRecord,
+  meta: WorkbenchMetaRow | null,
+  nowMs: number
+): string | null {
+  if (nowMs >= intent.expiryMs) {
+    return 'INTENT_EXPIRED';
+  }
+  if (
+    intent.clearanceExpiresAtMs !== null &&
+    nowMs >= intent.clearanceExpiresAtMs
+  ) {
+    return 'CLEARANCE_EXPIRED';
+  }
+  if (meta?.quote_quoted_at_ms !== null && meta?.quote_quoted_at_ms !== undefined) {
+    const maxAge = meta.max_quote_age_ms ?? WORKBENCH_MAX_QUOTE_AGE_MS;
+    if (
+      meta.quote_quoted_at_ms > nowMs ||
+      nowMs - meta.quote_quoted_at_ms > maxAge
+    ) {
+      return 'QUOTE_EXPIRED';
+    }
+  }
+  return null;
+}
+
 function toView(
   intent: IntentRecord | null,
   timeline: IntentTimelineEntry[],
@@ -211,8 +268,12 @@ function toView(
   overrides?: {
     duplicateIgnored?: boolean;
     modelUnavailable?: boolean;
+    stalePreflight?: boolean;
+    staleReason?: string | null;
+    recoveryAction?: string | null;
     errorReason?: string | null;
-  }
+  },
+  nowMs: number = Date.now()
 ): WorkbenchIntentView {
   if (!intent) {
     return {
@@ -228,14 +289,24 @@ function toView(
       activeIncidentId: null,
       advisoryCleared: false,
       clearanceExpiresAtMs: null,
+      stalePreflight: false,
+      staleReason: null,
+      recoveryAction: null,
       timeline: [],
     };
   }
 
-  const ready =
+  const baseReady =
     intent.advisoryCleared &&
     intent.activeIncidentId === null &&
     intent.state !== 'HELD';
+
+  const detectedStaleReason = baseReady
+    ? computeStaleReason(intent, meta, nowMs)
+    : null;
+  const stalePreflight = overrides?.stalePreflight ?? detectedStaleReason !== null;
+  const staleReason = overrides?.staleReason ?? detectedStaleReason;
+  const ready = baseReady && !stalePreflight;
 
   return {
     intentId: intent.intentId,
@@ -250,29 +321,136 @@ function toView(
     estimatedFeeHbar: meta?.estimated_fee_hbar ?? null,
     txHash: null,
     activeIncidentId: intent.activeIncidentId,
-    advisoryCleared: intent.advisoryCleared,
+    advisoryCleared: ready ? intent.advisoryCleared : false,
     clearanceExpiresAtMs: intent.clearanceExpiresAtMs,
     duplicateIgnored: overrides?.duplicateIgnored,
     modelUnavailable: overrides?.modelUnavailable,
-    errorReason: overrides?.errorReason ?? null,
+    stalePreflight,
+    staleReason,
+    recoveryAction:
+      overrides?.recoveryAction ??
+      (stalePreflight ? WORKBENCH_RECOVERY_ACTION : null),
+    errorReason: overrides?.errorReason ?? staleReason ?? null,
     timeline,
   };
 }
 
 export function getWorkbenchIntentView(
-  dbPath: string = WORKBENCH_INTENT_DB_PATH
+  dbPath: string = WORKBENCH_INTENT_DB_PATH,
+  nowMs: number = Date.now()
 ): WorkbenchIntentView {
   if (!fs.existsSync(dbPath)) {
-    return toView(null, [], null);
+    return toView(null, [], null, undefined, nowMs);
   }
-  const store = new IntentStore(dbPath);
+  const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    const intent = store.getIntent(WORKBENCH_INTENT_ID);
-    const timeline = intent ? store.getTimeline(WORKBENCH_INTENT_ID) : [];
+    const hasIntents = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='intents'"
+      )
+      .get() as { name?: string } | undefined;
+    if (!hasIntents?.name) {
+      return toView(null, [], null, undefined, nowMs);
+    }
+
+    const row = db
+      .prepare('SELECT * FROM intents WHERE intent_id = ?')
+      .get(WORKBENCH_INTENT_ID) as
+      | {
+          intent_id: string;
+          route_json: string;
+          amount_hbar: string;
+          recipient: string;
+          fee_limit_hbar: string;
+          expiry_ms: number;
+          state: IntentRecord['state'];
+          execution_state: IntentRecord['executionState'];
+          execution_mode?: IntentRecord['executionMode'];
+          execution_min_out_units?: string | null;
+          execution_before_sauce_units?: string | null;
+          active_incident_id: string | null;
+          last_revision: number | null;
+          incident_revisions_json?: string;
+          advisory_cleared?: number;
+          clearance_evidence_json?: string | null;
+          clearance_expires_at_ms?: number | null;
+          operator_clearance_json?: string | null;
+          policy_reasons_json: string;
+          tx_hash: string | null;
+          nonce: number | null;
+          created_at_ms: number;
+          updated_at_ms: number;
+        }
+      | undefined;
+
+    if (!row) {
+      return toView(null, [], null, undefined, nowMs);
+    }
+
+    const intent: IntentRecord = {
+      intentId: row.intent_id,
+      route: JSON.parse(row.route_json) as RouteIdentity,
+      amountHbar: row.amount_hbar,
+      recipient: row.recipient,
+      feeLimitHbar: row.fee_limit_hbar,
+      expiryMs: row.expiry_ms,
+      state: row.state,
+      executionState: row.execution_state,
+      executionMode: row.execution_mode ?? null,
+      executionMinOutUnits: row.execution_min_out_units ?? null,
+      executionBeforeSauceUnits: row.execution_before_sauce_units ?? null,
+      activeIncidentId: row.active_incident_id,
+      lastRevision: row.last_revision,
+      incidentRevisions: JSON.parse(
+        row.incident_revisions_json || '{}'
+      ) as Record<string, number>,
+      advisoryCleared: row.advisory_cleared === 1,
+      clearanceEvidence: row.clearance_evidence_json
+        ? JSON.parse(row.clearance_evidence_json)
+        : null,
+      clearanceExpiresAtMs: row.clearance_expires_at_ms ?? null,
+      operatorClearance: row.operator_clearance_json
+        ? JSON.parse(row.operator_clearance_json)
+        : null,
+      policyReasons: JSON.parse(row.policy_reasons_json) as string[],
+      txHash: row.tx_hash,
+      nonce: row.nonce,
+      createdAtMs: row.created_at_ms,
+      updatedAtMs: row.updated_at_ms,
+    };
+
+    const tlRows = db
+      .prepare('SELECT * FROM intent_timeline WHERE intent_id = ? ORDER BY id ASC')
+      .all(WORKBENCH_INTENT_ID) as unknown as Array<{
+      id: number;
+      intent_id: string;
+      step_label: string;
+      provenance_label: string;
+      settlement_mode: string;
+      state: IntentTimelineEntry['state'];
+      reasons_json: string;
+      signing_calls: number;
+      broadcast_calls: number;
+      at_ms: number;
+    }>;
+
+    const timeline: IntentTimelineEntry[] = tlRows.map((t) => ({
+      id: t.id,
+      intentId: t.intent_id,
+      stepLabel: t.step_label,
+      provenanceLabel: t.provenance_label,
+      settlementMode: t.settlement_mode,
+      state: t.state,
+      reasons: JSON.parse(t.reasons_json) as string[],
+      signingCalls: t.signing_calls,
+      broadcastCalls: t.broadcast_calls,
+      atMs: t.at_ms,
+    }));
+
     const meta = loadWorkbenchMeta(dbPath, WORKBENCH_INTENT_ID);
-    return toView(intent, timeline, meta);
+    return toView(intent, timeline, meta, undefined, nowMs);
   } finally {
-    store.close();
+    db.close();
   }
 }
 
@@ -311,7 +489,7 @@ export function startWorkbenchDemoIntent(
 
   const store = new IntentStore(dbPath);
   try {
-    const expiryMs = nowMs + 30 * 60_000;
+    const expiryMs = nowMs + WORKBENCH_INTENT_TTL_MS;
     store.createIntent({
       intentId: WORKBENCH_INTENT_ID,
       route: WORKBENCH_PINNED_ROUTE,
@@ -359,10 +537,12 @@ export function startWorkbenchDemoIntent(
       evidence_text: partialNotices[1].body,
       expected_sauce_out: null,
       estimated_fee_hbar: null,
+      quote_quoted_at_ms: null,
+      max_quote_age_ms: null,
     };
     saveWorkbenchMeta(dbPath, meta);
 
-    return toView(updated, store.getTimeline(WORKBENCH_INTENT_ID), meta);
+    return toView(updated, store.getTimeline(WORKBENCH_INTENT_ID), meta, undefined, nowMs);
   } finally {
     store.close();
   }
@@ -374,13 +554,15 @@ export async function evaluateWorkbenchIntentUpdate(
     kind: WorkbenchUpdateKind;
     text?: string;
     title?: string;
-    ttlMs?: number;
     nowMs?: number;
+    nowFn?: () => number;
+    simulateExpired?: boolean;
     simulateFailure?: boolean;
   } & WorkbenchIntentDependencies
 ): Promise<WorkbenchIntentView> {
   const dbPath = params.dbPath ?? WORKBENCH_INTENT_DB_PATH;
-  const nowMs = params.nowMs ?? Date.now();
+  const readNow = params.nowFn ?? (() => params.nowMs ?? Date.now());
+  const nowMs = readNow();
   const store = new IntentStore(dbPath);
 
   try {
@@ -416,6 +598,8 @@ export async function evaluateWorkbenchIntentUpdate(
         evidence_text: 'Empty advisory update (0 notices) — persisted hold preserved.',
         expected_sauce_out: null,
         estimated_fee_hbar: null,
+        quote_quoted_at_ms: null,
+        max_quote_age_ms: null,
       };
       saveWorkbenchMeta(dbPath, meta);
       return toView(updated, store.getTimeline(WORKBENCH_INTENT_ID), meta);
@@ -469,6 +653,8 @@ export async function evaluateWorkbenchIntentUpdate(
         evidence_text: text,
         expected_sauce_out: null,
         estimated_fee_hbar: null,
+        quote_quoted_at_ms: null,
+        max_quote_age_ms: null,
       };
       saveWorkbenchMeta(dbPath, meta);
       return toView(updated, store.getTimeline(WORKBENCH_INTENT_ID), meta);
@@ -504,21 +690,27 @@ export async function evaluateWorkbenchIntentUpdate(
         evidence_text: statusDesc,
         expected_sauce_out: null,
         estimated_fee_hbar: null,
+        quote_quoted_at_ms: null,
+        max_quote_age_ms: null,
       };
       saveWorkbenchMeta(dbPath, meta);
       return toView(updated, store.getTimeline(WORKBENCH_INTENT_ID), meta);
     }
 
     // kind === 'operator_replay'
-    const ttlMs = params.ttlMs ?? 300_000;
+    const purchaseCreatedAtMs = intent.createdAtMs;
+    const staleIfAlreadyReady =
+      intent.advisoryCleared && intent.activeIncidentId === null && intent.state !== 'HELD'
+        ? computeStaleReason(intent, existingMeta, nowMs)
+        : null;
+
     const isAlreadyReadyAtRev3 =
       intent.advisoryCleared &&
       intent.activeIncidentId === null &&
       intent.state !== 'HELD' &&
       (intent.incidentRevisions['DEMO-INC-V1-001'] ?? 0) === 3 &&
-      intent.clearanceExpiresAtMs !== null &&
-      nowMs < intent.clearanceExpiresAtMs &&
-      ttlMs > 0 &&
+      staleIfAlreadyReady === null &&
+      !params.simulateExpired &&
       !params.simulateFailure;
 
     if (isAlreadyReadyAtRev3) {
@@ -526,16 +718,20 @@ export async function evaluateWorkbenchIntentUpdate(
         intent,
         store.getTimeline(WORKBENCH_INTENT_ID),
         existingMeta,
-        { duplicateIgnored: true }
+        { duplicateIgnored: true },
+        nowMs
       );
     }
 
+    // Duplicate operator_replay must NEVER refresh expired evidence or reuse an old quote.
     if (
-      ttlMs <= 0 ||
-      (intent.clearanceExpiresAtMs !== null &&
-        nowMs >= intent.clearanceExpiresAtMs &&
-        params.ttlMs === undefined)
+      params.simulateExpired ||
+      nowMs >= intent.expiryMs ||
+      (intent.advisoryCleared && staleIfAlreadyReady !== null)
     ) {
+      const reason = params.simulateExpired
+        ? 'CLEARANCE_EXPIRED'
+        : staleIfAlreadyReady ?? 'INTENT_EXPIRED';
       const updated = store.transitionAndAppendTimeline({
         intentId: WORKBENCH_INTENT_ID,
         state: 'HELD',
@@ -545,7 +741,7 @@ export async function evaluateWorkbenchIntentUpdate(
         advisoryCleared: false,
         clearanceEvidence: null,
         clearanceExpiresAtMs: null,
-        reasons: ['CLEARANCE_EXPIRED'],
+        reasons: [reason],
         stepLabel: 'OPERATOR_REPLAY_EXPIRED_HOLD',
         provenanceLabel: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
         settlementMode: 'READ_ONLY_WORKBENCH',
@@ -556,14 +752,25 @@ export async function evaluateWorkbenchIntentUpdate(
       const meta: WorkbenchMetaRow = {
         intent_id: WORKBENCH_INTENT_ID,
         source_label: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
-        evidence_text: 'Clearance TTL expired — re-verification required.',
+        evidence_text: 'Previous preflight expired — re-verification required.',
         expected_sauce_out: null,
         estimated_fee_hbar: null,
+        quote_quoted_at_ms: null,
+        max_quote_age_ms: null,
       };
       saveWorkbenchMeta(dbPath, meta);
-      return toView(updated, store.getTimeline(WORKBENCH_INTENT_ID), meta, {
-        errorReason: 'CLEARANCE_EXPIRED',
-      });
+      return toView(
+        updated,
+        store.getTimeline(WORKBENCH_INTENT_ID),
+        meta,
+        {
+          stalePreflight: true,
+          staleReason: reason,
+          recoveryAction: WORKBENCH_RECOVERY_ACTION,
+          errorReason: reason,
+        },
+        nowMs
+      );
     }
 
     const clearanceNotice = buildOperatorReplayClearanceNotice(nowMs);
@@ -615,6 +822,8 @@ export async function evaluateWorkbenchIntentUpdate(
         evidence_text: reason,
         expected_sauce_out: null,
         estimated_fee_hbar: null,
+        quote_quoted_at_ms: null,
+        max_quote_age_ms: null,
       };
       saveWorkbenchMeta(dbPath, meta);
       return toView(updated, store.getTimeline(WORKBENCH_INTENT_ID), meta, {
@@ -737,7 +946,79 @@ export async function evaluateWorkbenchIntentUpdate(
       });
     }
 
-    const clearanceExpiresAtMs = nowMs + ttlMs;
+    // Re-read intent & clock after async Groq/quote/simulation to prevent
+    // in-flight race overwrites or persisting stale READY_FOR_REVIEW.
+    const latestIntent = store.getIntent(WORKBENCH_INTENT_ID);
+    if (!latestIntent || latestIntent.createdAtMs !== purchaseCreatedAtMs) {
+      const currentMeta = loadWorkbenchMeta(dbPath, WORKBENCH_INTENT_ID);
+      return toView(
+        latestIntent,
+        latestIntent ? store.getTimeline(WORKBENCH_INTENT_ID) : [],
+        currentMeta,
+        {
+          stalePreflight: true,
+          staleReason: 'STALE_PURCHASE_SUPERSEDED',
+          recoveryAction: WORKBENCH_RECOVERY_ACTION,
+          errorReason: 'STALE_PURCHASE_SUPERSEDED',
+        },
+        readNow()
+      );
+    }
+
+    const postAsyncNowMs = readNow();
+    const clearanceExpiresAtMs = nowMs + WORKBENCH_CLEARANCE_TTL_MS;
+    const inFlightStaleReason =
+      postAsyncNowMs >= latestIntent.expiryMs
+        ? 'INTENT_EXPIRED'
+        : postAsyncNowMs >= clearanceExpiresAtMs
+          ? 'CLEARANCE_EXPIRED'
+          : quote.quotedAtMs > postAsyncNowMs ||
+              postAsyncNowMs - quote.quotedAtMs > WORKBENCH_MAX_QUOTE_AGE_MS
+            ? 'QUOTE_EXPIRED'
+            : null;
+
+    if (inFlightStaleReason !== null) {
+      const updated = store.transitionAndAppendTimeline({
+        intentId: WORKBENCH_INTENT_ID,
+        state: 'HELD',
+        activeIncidentId: latestIntent.activeIncidentId ?? 'DEMO-INC-V1-001',
+        lastRevision: latestIntent.lastRevision,
+        incidentRevisions: latestIntent.incidentRevisions,
+        advisoryCleared: false,
+        clearanceEvidence: null,
+        clearanceExpiresAtMs: null,
+        reasons: [inFlightStaleReason],
+        stepLabel: 'OPERATOR_REPLAY_INFLIGHT_EXPIRED_HOLD',
+        provenanceLabel: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+        settlementMode: 'READ_ONLY_WORKBENCH',
+        signingCalls: 0,
+        broadcastCalls: 0,
+        nowMs: postAsyncNowMs,
+      });
+      const meta: WorkbenchMetaRow = {
+        intent_id: WORKBENCH_INTENT_ID,
+        source_label: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+        evidence_text: 'Preflight expired while evaluating — not marked ready.',
+        expected_sauce_out: null,
+        estimated_fee_hbar: null,
+        quote_quoted_at_ms: null,
+        max_quote_age_ms: null,
+      };
+      saveWorkbenchMeta(dbPath, meta);
+      return toView(
+        updated,
+        store.getTimeline(WORKBENCH_INTENT_ID),
+        meta,
+        {
+          stalePreflight: true,
+          staleReason: inFlightStaleReason,
+          recoveryAction: WORKBENCH_RECOVERY_ACTION,
+          errorReason: inFlightStaleReason,
+        },
+        postAsyncNowMs
+      );
+    }
+
     const expectedSauceOut = `${formatUnits(quote.expectedSauceOut, SAUCE_TOKEN.decimals)} SAUCE`;
     const estimatedFeeHbar = `${simulation.estimatedFeeHbar ?? '0'} HBAR`;
     const citation =
@@ -749,7 +1030,7 @@ export async function evaluateWorkbenchIntentUpdate(
       activeIncidentId: null,
       lastRevision: 3,
       incidentRevisions: {
-        ...intent.incidentRevisions,
+        ...latestIntent.incidentRevisions,
         'DEMO-INC-V1-001': 3,
       },
       advisoryCleared: true,
@@ -757,7 +1038,7 @@ export async function evaluateWorkbenchIntentUpdate(
         clearedIncidentIds: ['DEMO-INC-V1-001'],
         noticeIds: [clearanceNotice.noticeId],
         revisions: { 'DEMO-INC-V1-001': 3 },
-        clearedAtMs: nowMs,
+        clearedAtMs: postAsyncNowMs,
       },
       clearanceExpiresAtMs,
       reasons: ['EXPLICIT_MATCHING_CLEARANCE', 'READY_FOR_REVIEW'],
@@ -766,7 +1047,7 @@ export async function evaluateWorkbenchIntentUpdate(
       settlementMode: 'READ_ONLY_WORKBENCH',
       signingCalls: 0,
       broadcastCalls: 0,
-      nowMs,
+      nowMs: postAsyncNowMs,
     });
 
     const meta: WorkbenchMetaRow = {
@@ -775,10 +1056,18 @@ export async function evaluateWorkbenchIntentUpdate(
       evidence_text: citation,
       expected_sauce_out: expectedSauceOut,
       estimated_fee_hbar: estimatedFeeHbar,
+      quote_quoted_at_ms: quote.quotedAtMs,
+      max_quote_age_ms: WORKBENCH_MAX_QUOTE_AGE_MS,
     };
     saveWorkbenchMeta(dbPath, meta);
 
-    return toView(updated, store.getTimeline(WORKBENCH_INTENT_ID), meta);
+    return toView(
+      updated,
+      store.getTimeline(WORKBENCH_INTENT_ID),
+      meta,
+      undefined,
+      postAsyncNowMs
+    );
   } finally {
     store.close();
   }
