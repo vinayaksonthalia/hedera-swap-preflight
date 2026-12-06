@@ -1,37 +1,43 @@
 # Hedera Swap Preflight demo
 
-**Target runtime** ~3 minutes. Start with `npm run workbench` and open `http://127.0.0.1:4173`. The local server needs `GROQ_API_KEY`. Keep the environment file off screen. Open the [confirmed Testnet receipt](https://hashscan.io/testnet/transaction/0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb) in a separate tab. The video uses the existing transaction and recorded duplicate-trigger result.
+Record a **2–4 minute** screen walkthrough with human narration at **720p or higher**. Target about **3 minutes**. Open the [official event instructions](https://ethglobal.com/events/agenticmarkets/info/details) before the final upload.
 
-## 0:00–0:25 · Show the job
+## Prepare three tabs
 
-**On screen** The workbench and its pinned SaucerSwap V1 Testnet route.
+1. Run `npm run workbench` and open `http://127.0.0.1:4173/workbench`. Put `GROQ_API_KEY` in the local gitignored environment file and keep that file off screen. The recorded proof works without credentials.
+2. Open the [Gate 4 HashScan receipt](https://hashscan.io/testnet/transaction/0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb).
+3. Open the [HCS topic](https://hashscan.io/testnet/topic/0.0.11752691) and keep the [decoded record evidence](hcs-audit-plan.md) available if the explorer display is hard to read.
 
-> If a protocol says its V2 swaps are back, does that clear a V1 purchase? Hedera Swap Preflight helps developers who automate swaps answer that question. It shows the exact evidence and the policy decision before any signing can happen.
+Use the existing transaction and recorded retry result. Every action in this walkthrough is read-only.
 
-## 0:25–1:15 · Try a notice without a wallet
+## 0:00–0:25 · Show the problem
 
-**On screen** Paste “SaucerSwap V2 swaps restored; V1 swaps still under investigation.” Run the check. Point to the source label, the exact citation, and the policy reason. If the provider is unavailable, show the failure and use a labeled recorded result for the normal path.
+**On screen** The pinned HBAR → SAUCE route and SaucerSwap V1 Testnet context.
 
-> Groq recommends HOLD and points to the words that explain why. The policy asks for review because I supplied the text myself. The workbench lets me inspect the recommendation without granting that text authority over a wallet.
+> Imagine an automated buyer is due to swap, and the protocol says only V2 has recovered. Does that clear this V1 trade? Hedera Swap Preflight shows which exact route is affected, what the notice says, and whether policy lets the trade proceed.
 
-CLI alternative:
+## 0:25–1:12 · Show the Hold and independent policy
 
-```bash
-npm run check-advisory -- --text "SaucerSwap V2 swaps restored; V1 swaps still under investigation."
-```
+**On screen** Run the partial V2 clearance example. Show both notices, **Adapted replay**, the model’s quote, and the Hold reason. Switch to the matching-cleared example if the model is available. If Groq fails, show **Check unavailable**, then use recorded evidence for the completed flow.
 
-## 1:15–2:20 · Show the recorded decision and the real swap
+> These are adapted advisory replays. Partial V2 clearance kept the V1 purchase on hold with zero signatures. When the notice explicitly cleared V1, Groq produced a cited recommendation. Independent policy checked the route and evidence before the runner was eligible to proceed. A provider failure stays blocked.
 
-**On screen** Show the workbench’s recorded Gate 4 evidence. Point to `DEMO_ADAPTED_REPLAY` on the input, the V2-only HOLD, and the matching V1 clearance. Open HashScan, show `SUCCESS`, and select the SAUCE child transfer if necessary.
+## 1:12–2:05 · Show the real swap
 
-> For the execution test, we replayed two adapted notices. The first cleared V2 only, and the agent made zero signing calls. The second explicitly cleared V1. The model cited the matching notice, the policy accepted it, and the approved runner signed one live swap on Hedera Testnet.
->
-> HashScan confirms that 0.1 test HBAR bought 5.554399 SAUCE. The actual fee was 0.26327661 test HBAR. The notices were replayed and the settlement happened on Testnet.
+**On screen** Show the recorded execution in the workbench, then open HashScan and point to **SUCCESS** and the SAUCE transfer.
 
-## 2:20–3:00 · Show the retry and summarize the evidence
+> The replay drove the decision in this recorded run. The quote, simulation, and settlement were live on Hedera Testnet. The agent traded 0.1 test HBAR and received 5.554399 SAUCE. The charged fee was 0.26327661 test HBAR.
 
-**On screen** Show the recorded `ALREADY_CONFIRMED` result with the same hash and zero additional signatures or broadcasts. A read-only lookup of the already-confirmed occurrence in the original local database can also be used.
+## 2:05–2:43 · Show the audit trail and retry
 
-> When we triggered the same purchase again, the runner returned the original transaction and sent nothing else. We also ran 61 offline tests. The model and rules tied on both advisory evaluations, and five requests in the original benchmark were rate-limited and failed closed. What we can show today is a cited decision, a real Testnet receipt, and duplicate protection.
+**On screen** Open the HCS topic and point to sequences 1 and 2. Return to the workbench and show zero new signatures and broadcasts.
 
-[Gate 4 evidence](gate-4-evidence.md) · [Setup and verification commands](../README.md)
+> We published both decisions retrospectively. Message one records the Hold without a swap hash. Message two records Execute and links the settled transaction. When the same purchase was triggered again, the agent returned the original transaction and sent nothing else.
+
+## 2:43–3:05 · State the limits
+
+**On screen** Show the benchmark summary in the README.
+
+> The model and rules tied on both evaluations. Five calls in the first 16-case run were rate-limited and failed closed. The contribution is a cited advisory interpretation with an independent execution gate and verifiable evidence.
+
+[Gate 4 evidence](gate-4-evidence.md) · [HCS publication evidence](hcs-audit-plan.md) · [Setup and benchmark](../README.md)

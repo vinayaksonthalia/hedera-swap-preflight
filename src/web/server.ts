@@ -204,27 +204,36 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   return parsed as Record<string, unknown>;
 }
 
-function resolveIndexHtmlPath(): string {
+function resolveHtmlPath(filename: string): string {
   const currentDir = path.dirname(fileURLToPath(import.meta.url));
-  const adjacent = path.join(currentDir, 'index.html');
+  const adjacent = path.join(currentDir, filename);
   if (fs.existsSync(adjacent)) return adjacent;
-  return path.resolve(process.cwd(), 'src/web/index.html');
+  return path.resolve(process.cwd(), 'src/web', filename);
 }
 
 export function createWorkbenchServer(options?: {
   modelTransport?: ModelTransport;
 }): http.Server {
-  const indexHtmlPath = resolveIndexHtmlPath();
+  const landingHtmlPath = resolveHtmlPath('landing.html');
+  const workbenchHtmlPath = resolveHtmlPath('index.html');
+  const sharedCssPath = resolveHtmlPath('shared.css');
 
   return http.createServer(async (req, res) => {
     const method = req.method ?? 'GET';
     const urlPath = (req.url ?? '/').split('?')[0];
 
     try {
-      if (method === 'GET' && urlPath === '/') {
-        const html = fs.readFileSync(indexHtmlPath, 'utf8');
+      if (method === 'GET' && (urlPath === '/' || urlPath === '/workbench' || urlPath === '/workbench/')) {
+        const html = fs.readFileSync(urlPath === '/' ? landingHtmlPath : workbenchHtmlPath, 'utf8');
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && urlPath === '/shared.css') {
+        const css = fs.readFileSync(sharedCssPath, 'utf8');
+        res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' });
+        res.end(css);
         return;
       }
 
@@ -248,6 +257,7 @@ export function createWorkbenchServer(options?: {
             description: e.description,
             trusted: e.trusted,
             previewText: e.notices[e.notices.length - 1]?.body ?? '',
+            notices: e.notices.map(({ revision, title, body }) => ({ revision, title, body })),
           })),
           verifiedGate4Execution: VERIFIED_GATE4_EXECUTION_RECORD,
           signerInvoked: false,

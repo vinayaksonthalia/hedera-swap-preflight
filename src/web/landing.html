@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Check how a SaucerSwap advisory affects the pinned HBAR to SAUCE route on Hedera Testnet. No wallet required." />
+  <title>Hedera Swap Preflight</title>
+  <link rel="stylesheet" href="/shared.css" />
+  <style>
+    h1, h2, p, dl, dd { margin: 0; }
+    .hero { display: grid; align-items: center; grid-template-columns: 1.15fr minmax(0, 1fr); gap: clamp(26px, 6vw, 82px); padding-block: clamp(40px, 8vw, 108px) clamp(38px, 6vw, 78px); }
+    .network, .preview-label { font: 700 .73rem/1.4 var(--mono); letter-spacing: .015em; }
+    .network { display: inline-flex; align-items: center; gap: 7px; color: var(--violet); }
+    .network::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #8553a5; }
+    h1 { max-width: 10ch; margin-block: 13px 17px; color: var(--violet); font: 400 clamp(3.7rem, 7.5vw, 7.05rem)/.91 var(--display); letter-spacing: -.076em; }
+    .intro { max-width: 34ch; font-size: clamp(1.03rem, 1.8vw, 1.2rem); color: var(--muted); }
+    .entry { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 13px; margin-top: 25px; }
+    .entry small { color: var(--muted); font-size: .8rem; }
+    .preview { min-width: 0; padding: 20px; background: var(--proof); border-radius: 10px; }
+    .preview-label { color: #354957; margin: 0 0 12px; }
+    .sample { background: white; border: 1px solid #afc6cf; border-radius: 9px; padding: clamp(13px, 2.4vw, 23px); }
+    .incident { margin-top: 17px; border-block: 1px solid #e9e0de; }
+    .incident > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 12px; padding: 8px 0; font-size: .83rem; }
+    .incident > div + div { border-top: 1px solid #e9e0de; }
+    .incident dt { color: var(--muted); }
+    .incident dd { font-weight: 700; text-align: right; }
+    .sample-result { margin-top: 12px; background: var(--hold-wash); color: var(--hold-ink); border-radius: 6px; padding: 8px 10px; display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; font-size: .85rem; }
+    .sample-result strong { font-size: .95rem; }
+    .sample-source { color: #39515e; font-size: .77rem; margin-top: 10px; }
+    .learn { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line); }
+    .learn > div { padding: 21px 26px 22px 0; }
+    .learn > div + div { padding-left: 24px; border-left: 1px solid var(--line); }
+    h2 { color: var(--violet); font: 400 clamp(1.5rem, 2.9vw, 2.1rem)/1.12 var(--display); letter-spacing: -.04em; }
+    .learn p { margin-top: 6px; color: var(--muted); max-width: 44ch; font-size: .91rem; }
+    .text-link { display: inline-flex; min-height: 44px; align-items: center; gap: 7px; color: var(--violet); font-size: .87rem; font-weight: 700; text-decoration: none; }
+    footer { padding-block: 13px; border-top: 1px solid var(--line); color: var(--muted); font-size: .8rem; }
+    @media (max-width: 720px) {
+      .hero { grid-template-columns: 1fr; padding-block: 29px 24px; }
+      h1 { font-size: clamp(3.4rem, 12vw, 5.7rem); }
+      .entry { margin-top: 15px; }
+      .preview { padding: 12px; }
+      .learn { grid-template-columns: 1fr; }
+      .learn > div { padding: 14px 2px 6px; }
+      .learn > div + div { padding-left: 2px; border-left: 0; border-top: 1px solid var(--line); }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <nav class="shell site-bar" aria-label="Main navigation">
+      <a class="brand" href="/"><span class="mark" aria-hidden="true">ℏ</span> Hedera Swap Preflight</a>
+      <a class="nav-link" href="#how-it-works">How it works</a>
+    </nav>
+  </header>
+  <main class="shell">
+    <section class="hero" aria-labelledby="landing-heading">
+      <div>
+        <p class="network">Hedera Testnet</p>
+        <h1 id="landing-heading">Check before you swap.</h1>
+        <p class="intro">See whether a SaucerSwap advisory clears the pinned HBAR to SAUCE route, and read the evidence behind the decision.</p>
+        <div class="entry">
+          <a class="primary" href="/workbench">Open preflight <span aria-hidden="true">↗</span></a>
+          <small>Read-only · No wallet needed</small>
+        </div>
+      </div>
+      <div class="preview">
+        <p class="preview-label">Example · Partial clearance</p>
+        <div class="sample">
+          <div class="route-panel">
+            <div class="route-top"><span>Pinned route</span><span class="network-label">Hedera Testnet</span></div>
+            <p class="route-pair"><span>HBAR</span> <span class="route-arrow">→</span> <span>SAUCE</span></p>
+            <p class="route-meta"><strong>0.1 HBAR</strong><span>SaucerSwap V1 · Router 0.0.19264</span></p>
+          </div>
+          <dl class="incident">
+            <div><dt>Advisory update</dt><dd>V2 swaps restored</dd></div>
+            <div><dt>Pinned route</dt><dd>V1 remains paused</dd></div>
+          </dl>
+          <p class="sample-result"><strong>Hold</strong> Clearance covers V2 only.</p>
+        </div>
+        <p class="sample-source">Illustrated with an adapted advisory replay.</p>
+      </div>
+    </section>
+    <section id="how-it-works" class="learn" aria-label="How it works">
+      <div>
+        <h2>Run an advisory check</h2>
+        <p>Load a replay or paste your own notice. The workbench shows what policy decided, what the model recommended, and which notice text it cited.</p>
+        <a class="text-link" href="/workbench">Go to the workbench <span aria-hidden="true">→</span></a>
+      </div>
+      <div>
+        <h2>Inspect a recorded swap</h2>
+        <p>See the confirmed Testnet amounts and fee, open the HashScan receipt, and check why a repeated trigger sent no second swap.</p>
+        <a class="text-link" href="/workbench#recorded-receipt">See the Testnet receipt <span aria-hidden="true">→</span></a>
+      </div>
+    </section>
+  </main>
+  <footer class="shell">Hedera Swap Preflight</footer>
+</body>
+</html>

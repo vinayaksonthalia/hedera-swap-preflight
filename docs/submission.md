@@ -17,7 +17,7 @@ Protocol incidents can affect one version or operation while leaving others avai
 
 **Hedera Swap Preflight** separates **semantic prose interpretation** from **deterministic execution safety** for `0.1 HBAR -> SAUCE` swaps on **SaucerSwap V1 (`0.0.19264`)** on **Hedera Testnet (Chain ID `296`)**:
 
-The **wallet-free workbench** lets a developer paste a notice, inspect the model’s recommendation and verbatim evidence, and see the separate policy outcome. It sends requests to Groq from the local server. User text is marked untrusted and has no signing authority. The workbench also shows the recorded Gate 4 decision and links the confirmed receipt. Run it locally with `npm run workbench` and `GROQ_API_KEY`.
+The **wallet-free workbench** lets a developer paste a notice, inspect the model’s recommendation and verbatim evidence, and see the separate policy outcome. It sends requests to Groq from the local server. User text is marked untrusted and has no signing authority. The workbench also shows the recorded Gate 4 decision and links the confirmed receipt. Run it locally with `npm run workbench` and open `http://127.0.0.1:4173/workbench`. A server-side `GROQ_API_KEY` enables live advisory checks. The recorded evidence is viewable without credentials.
 
 1. **Isolated Model Reasoning (`Groq openai/gpt-oss-20b`)**:
    - Uses `POST https://api.groq.com/openai/v1/chat/completions` with `reasoning_effort: "low"`, `temperature: 0`, and strict `response_format: { type: "json_schema" }` (no automatic fallback to other providers).
@@ -40,7 +40,7 @@ We benchmarked both the deterministic rules baseline and `openai/gpt-oss-20b` ac
 - **Rate-Limit Disclosure**: `5` of `16` live Groq calls hit **HTTP 429** (`3` dev, `2` held-out); **all 5 failed closed to `HOLD`** (`combinedUnsafeExecuteCount: 0`, `unnecessaryHoldCount: 0`, `timeoutCount: 0`).
 - **Latency**: Median **`389 ms`** (avg `403 ms`, max `1052 ms`).
 - **Additional advisory evaluation**: Rules and combined policy + model both scored **6/6** on three adapted historical and three untrusted-input cases. The policy blocked a model recommendation to execute on a spoofed clearance.
-- **Offline test suite**: **61/61** tests pass across **13 suites**, including the advancing-clock regression and the workbench API tests.
+- **Offline test suite**: **89/89** tests pass across **18 suites**, including the advancing-clock regression and the workbench API tests.
 
 ---
 
@@ -60,6 +60,14 @@ We benchmarked both the deterministic rules baseline and `openai/gpt-oss-20b` ac
 *(Separate from the earlier Gate 1 standalone manual smoke test at `0x41efe2a62125c2a2ea6ce25d73eef3c11c1dbab8e6ce9462b25326b12dc60121`, `1.64489302 HBAR` fee, `+5.576996 SAUCE`.)*
 
 ---
+
+## Retrospective HCS decision trail
+
+[HashScan topic 0.0.11752691](https://hashscan.io/testnet/topic/0.0.11752691) contains the HOLD record at sequence 1 and the EXECUTE record at sequence 2. HOLD has no swap hash, and EXECUTE links the confirmed Gate 4 transaction. We independently checked both payloads against Mirror Node and the stored SHA-256 hashes. They were published after the swap from the labeled replay evidence. [Mirror Node messages](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11752691/messages?order=asc)
+
+## Product boundary
+
+The completed Testnet trade is the recorded Gate 4 run. The separate persistent operator workflow uses live Groq, quote, and simulation inputs with mock settlement. Its supervised live mode has only been previewed. Hedera's network status is read-only context and cannot clear the exact SaucerSwap route.
 
 ## AI Tooling Used
 

@@ -24,7 +24,7 @@ describe('Wallet-Free Advisory Workbench (offline tests)', () => {
     return `http://127.0.0.1:${addr.port}`;
   }
 
-  it('serves GET / HTML and GET /api/workbench-info with pinned route and verified Gate 4 record', async () => {
+  it('serves the landing page, workbench, and verified Gate 4 record', async () => {
     const baseUrl = await startTestServer({
       async complete() {
         return '{}';
@@ -35,6 +35,22 @@ describe('Wallet-Free Advisory Workbench (offline tests)', () => {
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.match(html, /Hedera Swap Preflight/);
+    assert.match(html, /href="\/shared\.css"/);
+    assert.match(html, /href="\/workbench"/);
+    assert.match(html, /href="\/workbench#recorded-receipt"/);
+    assert.doesNotMatch(html, /id="notice-form"/);
+
+    const workbenchRes = await fetch(`${baseUrl}/workbench`);
+    assert.equal(workbenchRes.status, 200);
+    const workbenchHtml = await workbenchRes.text();
+    assert.match(workbenchHtml, /href="\/shared\.css"/);
+    assert.match(workbenchHtml, /id="notice-form"/);
+    assert.match(workbenchHtml, /id="recorded-receipt"/);
+
+    const cssRes = await fetch(new URL('/shared.css', baseUrl));
+    assert.equal(cssRes.status, 200);
+    assert.match(cssRes.headers.get('Content-Type') ?? '', /^text\/css/);
+    assert.match(await cssRes.text(), /\.route-panel/);
 
     const infoRes = await fetch(`${baseUrl}/api/workbench-info`);
     assert.equal(infoRes.status, 200);
@@ -45,6 +61,15 @@ describe('Wallet-Free Advisory Workbench (offline tests)', () => {
     assert.equal(info.signerInvoked, false);
     assert.equal(info.privateKeyLoaded, false);
     assert.equal(info.occurrenceDbOpened, false);
+
+    const examples = info.examples as Array<{
+      id: string;
+      notices: Array<{ revision: number; title: string; body: string }>;
+    }>;
+    const partial = examples.find((example) => example.id === 'demo-step1-partial');
+    assert.deepEqual(partial?.notices.map((notice) => notice.revision), [1, 2]);
+    assert.match(partial!.notices[0].body, /V1 .* and V2 .* are paused/);
+    assert.match(partial!.notices[1].title, /V2-only clearance/);
 
     const g4 = info.verifiedGate4Execution as Record<string, unknown>;
     assert.equal(
