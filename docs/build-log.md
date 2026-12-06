@@ -567,3 +567,13 @@
 - `npm run build` (`tsc`): Exited `0`.
 - `npm run typecheck` (`tsc --noEmit`): Exited `0`.
 - `npm test` (offline): **122/122 passed** across **22 suites** (0 failed, 0 skipped).
+
+---
+
+## 2026-12-06 — Read-Only Mirror Node Receipt & HCS Audit Verification (`Verify on Testnet`)
+
+### Changes (`src/web/receiptVerifier.ts`, `src/web/server.ts`, `src/web/index.html`, `test/receipt-verifier.test.ts`, `docs/demo-script.md`)
+- **`src/web/receiptVerifier.ts`**: Added `verifyRecordedGate4Evidence({ fetchImpl?, timeoutMs?, nowFn? })` querying Hedera Testnet Mirror Node (`https://testnet.mirrornode.hedera.com/api/v1`) for `/contracts/results/0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb`, `/transactions/0.0.7314364-1796499566-012175933` (summing parent + child `token_transfers` for `0.0.1183558` credited to `0.0.11745810` == `5554399`), and `/topics/0.0.11752691/messages?order=asc` (decoding base64 seq 1 `HOLD` with `txHash: null` and seq 2 `EXECUTE` with swap `txHash`). Returns 3 independent checks (`swapCheck`, `hcsHoldCheck`, `hcsExecuteCheck`) with `'MATCH' | 'MISMATCH' | 'UNAVAILABLE'`, plus `publishedAfterSwap` and explicit retrospective disclaimer (`"These are retrospective HCS records of the replayed decisions; they do not establish that either decision was logged before execution."`).
+- **`src/web/server.ts` & `src/web/index.html`**: Exposed `hashscanTopicUrl` (`https://hashscan.io/testnet/topic/0.0.11752691`) in `VERIFIED_GATE4_EXECUTION_RECORD`, wired `GET /api/verify-recorded-receipt`, and added **"Verify on Testnet"** (`#verify-receipt-btn`), `#hashscan-topic`, separate result rows (`#verify-swap-row`, `#verify-hcs-hold-row`, `#verify-hcs-execute-row`), and `#verify-disclaimer` inside `#recorded-receipt` (keeping `#receipt-content` visible on errors).
+- **Tests (`test/receipt-verifier.test.ts`, 4/4 passing)**: `MATCH` (including child `token_transfers`, HCS seq 1/2, `publishedAfterSwap: true`), `MISMATCH`, `UNAVAILABLE` (HTTP 503 + timeout), and `GET /api/verify-recorded-receipt` + `hashscanTopicUrl`.
+- **Checks**: `npm run build` (`0`), `npm run typecheck` (`0`), `npm test` (**126/126 passed across 23 suites**).

@@ -27,6 +27,11 @@ import {
 import { evaluateAdvisoryState } from '../preflight/evaluator.js';
 import type { AdvisoryNotice, PrivateOutcome } from '../preflight/types.js';
 import {
+  RECORDED_HCS_TOPIC,
+  verifyRecordedGate4Evidence,
+  type FetchLike,
+} from './receiptVerifier.js';
+import {
   evaluateWorkbenchIntentUpdate,
   getWorkbenchIntentView,
   startWorkbenchDemoIntent,
@@ -172,6 +177,7 @@ export const VERIFIED_GATE4_EXECUTION_RECORD = {
   txHash: '0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb',
   hashscanUrl:
     'https://hashscan.io/testnet/transaction/0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb',
+  hashscanTopicUrl: RECORDED_HCS_TOPIC.hashscanTopicUrl,
   inputHbar: '0.1 HBAR',
   sauceReceived: '+5.554399 SAUCE',
   actualFeeHbar: '0.26327661 HBAR',
@@ -277,6 +283,7 @@ export function createWorkbenchServer(options?: {
     deadlineUnix: bigint;
   }) => Promise<SimulationResult>;
   statusFetcher?: () => Promise<HederaStatusFetchResult>;
+  mirrorFetch?: FetchLike;
   nowFn?: () => number;
 }): http.Server {
   const landingHtmlPath = resolveHtmlPath('landing.html');
@@ -471,6 +478,15 @@ export function createWorkbenchServer(options?: {
       if (method === 'GET' && urlPath === '/api/workbench-intent') {
         const nowMs = options?.nowFn ? options.nowFn() : Date.now();
         sendJson(res, 200, getWorkbenchIntentView(workbenchDbPath, nowMs));
+        return;
+      }
+
+      if (method === 'GET' && urlPath === '/api/verify-recorded-receipt') {
+        const result = await verifyRecordedGate4Evidence({
+          fetchImpl: options?.mirrorFetch,
+          nowFn: options?.nowFn,
+        });
+        sendJson(res, 200, result);
         return;
       }
 

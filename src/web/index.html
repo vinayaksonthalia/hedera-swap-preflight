@@ -72,6 +72,9 @@
     #pending-purchase, #pending-purchase .transfer > div, #pending-purchase dd, #pending-purchase .timeline li,
     #pending-card, #pending-card dd, #pending-card .timeline li { overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
     #pending-purchase dt { white-space: nowrap; word-break: normal; overflow-wrap: normal; flex-shrink: 0; }
+    #recorded-receipt, #recorded-receipt .transfer > div, #recorded-receipt dd,
+    #verify-swap-row, #verify-hcs-hold-row, #verify-hcs-execute-row, #verify-disclaimer { overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
+    #recorded-receipt dt { white-space: nowrap; word-break: normal; overflow-wrap: normal; flex-shrink: 0; }
     .transfer > div:nth-child(2) dd { font-size: 1.13rem; }
     .duplicate-proof { margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: #faf5f1; font-size: .86rem; }
     .duplicate-proof p { color: var(--muted); font-size: .8rem; }
@@ -171,8 +174,19 @@
           <div class="receipt-tools">
             <code id="tx-hash" class="hash" aria-label="Transaction hash"></code>
             <button id="copy-hash" class="secondary" type="button">Copy hash</button>
+            <button id="verify-receipt-btn" class="secondary" type="button">Verify on Testnet</button>
             <a id="hashscan" class="shortcut" target="_blank" rel="noreferrer">View on HashScan <span aria-hidden="true">↗</span></a>
+            <a id="hashscan-topic" class="shortcut" target="_blank" rel="noreferrer">HCS Topic <span aria-hidden="true">↗</span></a>
             <span id="copy-status" class="sr-only" role="status"></span>
+          </div>
+          <div id="verify-receipt-results" hidden style="margin-top: 12px;">
+            <p id="verify-status-summary" role="status"></p>
+            <dl class="transfer">
+              <div><dt>Swap Record</dt><dd id="verify-swap-row">—</dd></div>
+              <div><dt>HCS Seq 1 (HOLD)</dt><dd id="verify-hcs-hold-row">—</dd></div>
+              <div><dt>HCS Seq 2 (EXECUTE)</dt><dd id="verify-hcs-execute-row">—</dd></div>
+            </dl>
+            <p id="verify-disclaimer" class="receipt-note"></p>
           </div>
           <details>
             <summary>Replay evidence</summary>
@@ -311,6 +325,9 @@
         byId('duplicate-detail').textContent = duplicate.signingCalls + ' new signatures · ' + duplicate.broadcastCalls + ' new broadcasts';
         byId('tx-hash').textContent = receipt.txHash;
         byId('hashscan').href = receipt.hashscanUrl;
+        if (receipt.hashscanTopicUrl) {
+          byId('hashscan-topic').href = receipt.hashscanTopicUrl;
+        }
         byId('receipt-loading').hidden = true;
         byId('receipt-content').hidden = false;
         byId('confirmed').hidden = false;
@@ -328,6 +345,52 @@
       } catch {
         byId('copy-status').classList.remove('sr-only');
         byId('copy-status').textContent = 'Select the displayed hash to copy it manually.';
+      }
+    });
+
+    const verifyStatusLabels = {
+      MATCH: 'Verified match',
+      MISMATCH: 'Evidence mismatch',
+      UNAVAILABLE: 'Temporarily unavailable',
+    };
+
+    function formatVerifyCheck(check) {
+      if (!check) return 'Temporarily unavailable';
+      const label = verifyStatusLabels[check.status] || check.status;
+      return label + ' — ' + (check.detail || '');
+    }
+
+    byId('verify-receipt-btn').addEventListener('click', async () => {
+      const btn = byId('verify-receipt-btn');
+      const resultsBox = byId('verify-receipt-results');
+      btn.disabled = true;
+      btn.textContent = 'Verifying…';
+      resultsBox.hidden = false;
+      byId('verify-status-summary').textContent = 'Querying Hedera Testnet Mirror Node…';
+      try {
+        const res = await fetch('/api/verify-recorded-receipt');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        byId('verify-swap-row').textContent = formatVerifyCheck(data.swapCheck);
+        byId('verify-hcs-hold-row').textContent = formatVerifyCheck(data.hcsHoldCheck);
+        byId('verify-hcs-execute-row').textContent = formatVerifyCheck(data.hcsExecuteCheck);
+        byId('verify-disclaimer').textContent = data.retrospectiveDisclaimer || '';
+        const allMatch =
+          data.swapCheck?.status === 'MATCH' &&
+          data.hcsHoldCheck?.status === 'MATCH' &&
+          data.hcsExecuteCheck?.status === 'MATCH';
+        byId('verify-status-summary').textContent = allMatch
+          ? 'Verified on Hedera Testnet Mirror Node (all 3 checks matched).'
+          : 'Mirror Node verification completed with non-match or unavailable checks.';
+      } catch {
+        byId('verify-swap-row').textContent = 'Temporarily unavailable — Mirror Node request failed.';
+        byId('verify-hcs-hold-row').textContent = 'Temporarily unavailable — Mirror Node request failed.';
+        byId('verify-hcs-execute-row').textContent = 'Temporarily unavailable — Mirror Node request failed.';
+        byId('verify-status-summary').textContent =
+          'Temporarily unavailable — recorded Testnet receipt remains intact above.';
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Verify on Testnet';
       }
     });
 
