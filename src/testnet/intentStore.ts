@@ -31,8 +31,13 @@ export interface ClearanceEvidence {
   clearedAtMs: number;
 }
 
+export type OperatorClearanceLabel =
+  | 'OPERATOR_REVIEWED'
+  | 'OPERATOR_REVIEWED_ADAPTED_REPLAY'
+  | 'HISTORICAL_MAINNET_V2_CONTEXT';
+
 export interface OperatorClearanceRecord {
-  label: 'OPERATOR_REVIEWED';
+  label: OperatorClearanceLabel;
   operator: string;
   source: string;
   text: string;
@@ -584,9 +589,14 @@ export class IntentStore {
     record: OperatorClearanceRecord,
     nowMs: number = Date.now()
   ): IntentRecord {
-    if (record.label !== 'OPERATOR_REVIEWED') {
+    const validLabels: readonly OperatorClearanceLabel[] = [
+      'OPERATOR_REVIEWED',
+      'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+      'HISTORICAL_MAINNET_V2_CONTEXT',
+    ];
+    if (!validLabels.includes(record.label)) {
       throw new Error(
-        `Operator clearance label must be OPERATOR_REVIEWED, got ${String(record.label)}`
+        `Invalid operator clearance label: ${String(record.label)}`
       );
     }
     if (!record.operator.trim()) {
@@ -619,7 +629,7 @@ export class IntentStore {
       }
 
       const normalized: OperatorClearanceRecord = {
-        label: 'OPERATOR_REVIEWED',
+        label: record.label,
         operator: record.operator.trim(),
         source: record.source.trim(),
         text: record.text.trim(),
@@ -1529,6 +1539,29 @@ export class IntentLifecycleRunner {
       };
     }
 
+    if (op.label === 'HISTORICAL_MAINNET_V2_CONTEXT') {
+      const updated = this.store.transitionAndAppendTimeline({
+        intentId,
+        state: 'HELD',
+        activeIncidentId: intent.activeIncidentId,
+        lastRevision: intent.lastRevision,
+        reasons: ['HISTORICAL_MAINNET_V2_OUT_OF_SCOPE'],
+        stepLabel: params.stepLabel ?? 'HISTORICAL_MAINNET_V2_BLOCKED',
+        provenanceLabel: op.label,
+        settlementMode: 'MOCK_SETTLEMENT',
+        signingCalls: 0,
+        broadcastCalls: 0,
+        nowMs,
+      });
+      return {
+        status: 'HELD',
+        intent: updated,
+        signingCalls: 0,
+        broadcastCalls: 0,
+        timeline: this.store.getTimeline(intentId),
+      };
+    }
+
     if (nowMs >= op.expiresAtMs) {
       const updated = this.store.transitionAndAppendTimeline({
         intentId,
@@ -1554,7 +1587,11 @@ export class IntentLifecycleRunner {
       };
     }
 
-    if (op.label !== 'OPERATOR_REVIEWED' || !op.operator.trim()) {
+    if (
+      (op.label !== 'OPERATOR_REVIEWED' &&
+        op.label !== 'OPERATOR_REVIEWED_ADAPTED_REPLAY') ||
+      !op.operator.trim()
+    ) {
       const updated = this.store.transitionAndAppendTimeline({
         intentId,
         state: 'HELD',

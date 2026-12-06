@@ -407,3 +407,31 @@
 - `npm run build` (`tsc`): Exited `0`.
 - `npm run typecheck` (`tsc --noEmit`): Exited `0`.
 - `npm test` (offline): **85/85 passed** across **18 suites** (0 failed, 0 skipped).
+
+---
+
+## 2026-12-06 — Operator Reevaluation with Live Groq + Live Testnet Quote/Simulation & Provenance Split
+
+### Changes (`src/testnet/intentStore.ts`, `src/cli/intentOperator.ts`, `test/intent-operator.test.ts`)
+- **Live Groq + Live Read-Only Hedera Quote & Simulation (`MOCK_SETTLEMENT`)**: Connected `reevaluate` in `src/cli/intentOperator.ts` to `GroqModelTransport` (`openai/gpt-oss-20b`) + `evaluateWithModelAdapter`, `fetchVerifiedQuote`, and `simulateSwapReadOnly` against Hedera Testnet (`296`, `0.0.19264`, `WHBAR -> SAUCE`, `0.1 HBAR`, `0.0.11745810`), with injectable transports/fetchers for offline tests. Any Groq failure/HOLD, quote failure/staleness, or simulation failure/ceiling exceedance leaves the intent `HELD` with `0` sign/broadcast calls.
+- **Provenance Labeling (`HISTORICAL_MAINNET_V2_CONTEXT` vs `OPERATOR_REVIEWED_ADAPTED_REPLAY`)**:
+  - `HISTORICAL_MAINNET_V2_CONTEXT` (`https://t.me/SaucerStatus/33` Mainnet/V2): `reevaluate` leaves the pinned V1 Testnet intent `HELD` (`HISTORICAL_MAINNET_V2_OUT_OF_SCOPE`, `0` sign/broadcast calls).
+  - `OPERATOR_REVIEWED_ADAPTED_REPLAY` (adapted V1 Testnet clearance reviewed by operator): allows Groq + policy + live quote + live simulation + `MOCK_SETTLEMENT` (`CONFIRMED`, `1` mock sign, `1` mock broadcast), outputting explicit `provenanceSummary: { liveInputs, replayedInputs, mockedActions }`.
+- **Tests (`test/intent-operator.test.ts`, 3/3 passing)**:
+  1. `enforces HISTORICAL_MAINNET_V2_CONTEXT hold and allows OPERATOR_REVIEWED_ADAPTED_REPLAY + Groq + quote + sim -> CONFIRMED -> ALREADY_CONFIRMED`
+  2. `leaves intent HELD with 0 sign/broadcast calls on Groq failure, quote failure, and simulation failure`
+  3. `keeps intent HELD with 0 sign/broadcast calls when operatorClearance has expired`
+
+### 7-Step Separate-Invocation CLI Transcript (`.intent-operator.sqlite`, `intent-v1-hbar-sauce-01`)
+1. `hold-init` -> `HELD` (`DEMO-INC-V1-001`, `signingCalls: 0`, `broadcastCalls: 0`)
+2. `inspect` -> `state: "HELD"`, `lastRevision: 2`, `timeline` (2 entries), `signingCalls: 0`
+3. `fetch-network` -> `fetchOk: true`, `OFFICIAL_HEDERA_STATUS_NETWORK_ONLY`, `routeSpecificClearancePresent: false`, `status: "HELD"`, `signingCalls: 0`, `broadcastCalls: 0`
+4. `record-clearance --provenance HISTORICAL_MAINNET_V2_CONTEXT` (`SaucerStatus/33` Mainnet/V2) + `reevaluate` -> `status: "HELD"`, `policyReasons: ["HISTORICAL_MAINNET_V2_OUT_OF_SCOPE"]`, `signingCalls: 0`, `broadcastCalls: 0`
+5. `record-clearance --provenance OPERATOR_REVIEWED_ADAPTED_REPLAY` (adapted V1 Testnet) -> `state: "HELD"`, `signingCalls: 0`, `broadcastCalls: 0`
+6. `reevaluate` -> `status: "CONFIRMED"`, `MOCK_SETTLEMENT`, `txHash: "0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"`, `nonce: 1`, `groq: { model: "openai/gpt-oss-20b", valid: true, recommendation: "EXECUTE", latencyMs: 720 }`, `liveHederaQuoteAndSimulation: { chainId: 296, router: "0.0.19264", expectedSauceOut: "5.517511 SAUCE", minOut: "5.462335 SAUCE", simulationSucceeded: true, estimatedGas: "154699", estimatedFeeHbar: "0.276911210000000000" }`, `provenanceSummary` (`liveInputs`, `replayedInputs`, `mockedActions`), `signingCalls: 1`, `broadcastCalls: 1`
+7. `reevaluate` (duplicate) -> `status: "ALREADY_CONFIRMED"`, `signingCalls: 0`, `broadcastCalls: 0`
+
+### Checks
+- `npm run build` (`tsc`): Exited `0`.
+- `npm run typecheck` (`tsc --noEmit`): Exited `0`.
+- `npm test` (offline): **86/86 passed** across **18 suites** (0 failed, 0 skipped).

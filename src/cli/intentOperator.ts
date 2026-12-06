@@ -1,13 +1,41 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
+  createHederaTestnetClient,
+  fetchVerifiedQuote,
+  simulateSwapReadOnly,
+  type QuoteResult,
+  type SimulationResult,
+} from '../adapters/hedera.js';
+import {
   fetchOfficialHederaStatus,
   type HederaStatusFetchResult,
 } from '../adapters/hederaStatus.js';
-import type { AdvisoryNotice } from '../preflight/types.js';
+import {
+  evaluateWithModelAdapter,
+  GROQ_DEFAULT_MODEL,
+  GroqModelTransport,
+  type ModelTransport,
+} from '../adapters/model.js';
+import {
+  DEFAULT_DEADLINE_SECONDS,
+  DEFAULT_SLIPPAGE_BPS,
+  FIXED_SMOKE_INPUT_HBAR,
+  SAUCERSWAP_V1_ROUTER,
+  SAUCE_TOKEN,
+  WHBAR_TOKEN,
+} from '../preflight/constants.js';
+import type { AdvisoryNotice, RouteIdentity } from '../preflight/types.js';
+import {
+  calculateMinOut,
+  convertHbarAmount,
+  formatUnits,
+  parseDecimalToUnits,
+} from '../preflight/units.js';
 import {
   IntentLifecycleRunner,
   IntentStore,
+  type OperatorClearanceLabel,
 } from '../testnet/intentStore.js';
 import type {
   BroadcastResult,
@@ -18,8 +46,22 @@ import type {
 
 export const OPERATOR_INTENT_DB_PATH = '.intent-operator.sqlite';
 export const DEFAULT_OPERATOR_INTENT_ID = 'intent-v1-hbar-sauce-01';
+const OPERATOR_RECIPIENT_ID = '0.0.11745810';
+const OPERATOR_RECIPIENT_EVM = '0xa2aa7789bcd1d1bc1c401294f42d5bee58d2c113' as const;
 const MOCK_OP_TX_HASH =
   '0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
+
+const PINNED_V1_ROUTE: RouteIdentity = {
+  environment: 'testnet',
+  chainId: 296,
+  venue: 'saucerswap',
+  version: 'v1',
+  operation: 'swap',
+  routerAddress: SAUCERSWAP_V1_ROUTER.evmAddress,
+  inputToken: WHBAR_TOKEN.evmAddress,
+  outputToken: SAUCE_TOKEN.evmAddress,
+  recipient: OPERATOR_RECIPIENT_ID,
+};
 
 export type IntentOperatorCommand =
   | 'hold-init'
@@ -40,12 +82,19 @@ export interface IntentOperatorArgs {
   revision: number;
   timestampIso?: string;
   ttlMs: number;
+  provenance: OperatorClearanceLabel;
 }
 
 export interface RunIntentOperatorOptions {
   argv?: string[];
   dbPath?: string;
   fetchImpl?: typeof fetch;
+  modelTransport?: ModelTransport;
+  quoteFetcher?: () => Promise<QuoteResult>;
+  simulator?: (params: {
+    minOut: bigint;
+    deadlineUnix: bigint;
+  }) => Promise<SimulationResult>;
   nowMs?: number;
   signer?: SwapSigner;
   submitter?: SwapSubmitter;
@@ -81,6 +130,7 @@ export function parseIntentOperatorArgs(argv: string[]): IntentOperatorArgs {
     incidentId: 'DEMO-INC-V1-001',
     revision: 3,
     ttlMs: 300_000,
+    provenance: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
   };
 
   for (let i = 1; i < argv.length; i++) {
@@ -105,6 +155,19 @@ export function parseIntentOperatorArgs(argv: string[]): IntentOperatorArgs {
       args.timestampIso = argv[++i];
     } else if (a === '--ttl-ms' && argv[i + 1]) {
       args.ttlMs = Number(argv[++i]);
+    } else if (a === '--provenance' && argv[i + 1]) {
+      const prov = argv[++i] as OperatorClearanceLabel;
+      const validProvs: readonly OperatorClearanceLabel[] = [
+        'OPERATOR_REVIEWED',
+        'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+        'HISTORICAL_MAINNET_V2_CONTEXT',
+      ];
+      if (!validProvs.includes(prov)) {
+        throw new Error(
+          `Invalid --provenance "${prov}". Expected one of: ${validProvs.join(', ')}`
+        );
+      }
+      args.provenance = prov;
     }
   }
 
@@ -165,7 +228,7 @@ export async function runIntentOperatorCli(
       ],
     });
 
-    const quote = {
+    const fallbackQuote = {
       expectedOutUnits: '5554399',
       minOutUnits: '5498855',
       quotedAtMs: nowMs,
@@ -177,7 +240,7 @@ export async function runIntentOperatorCli(
       runner.createIntent({
         intentId: args.intentId,
         amountHbar: '0.1',
-        recipient: '0.0.11745810',
+        recipient: OPERATOR_RECIPIENT_ID,
         feeLimitHbar: '2.5',
         expiryMs,
         provenanceLabel: 'DEMO_ADAPTED_REPLAY',
@@ -199,7 +262,7 @@ export async function runIntentOperatorCli(
         notices: [holdNotice],
         provenanceLabel: 'DEMO_ADAPTED_REPLAY',
         stepLabel: 'OPERATOR_HOLD_INIT',
-        quote,
+        quote: fallbackQuote,
         modelDecision: { recommendation: 'HOLD' },
         nowMs,
       });
@@ -241,7 +304,7 @@ export async function runIntentOperatorCli(
         notices: statusResult.notices,
         provenanceLabel: statusResult.provenanceLabel,
         stepLabel: 'FETCH_OFFICIAL_HEDERA_STATUS',
-        quote,
+        quote: fallbackQuote,
         modelDecision: { recommendation: 'EXECUTE' },
         nowMs,
       });
@@ -270,7 +333,6 @@ export async function runIntentOperatorCli(
         throw new Error('record-clearance requires --text "<clearance>"');
       }
 
-      // If --operator is missing, treat as USER_PROVIDED_UNTRUSTED (cannot grant itself trust)
       if (!args.operator || !args.operator.trim()) {
         const untrustedNotice: AdvisoryNotice = {
           noticeId: `untrusted-${nowMs}`,
@@ -286,7 +348,7 @@ export async function runIntentOperatorCli(
           notices: [untrustedNotice],
           provenanceLabel: 'USER_PROVIDED_UNTRUSTED',
           stepLabel: 'UNTRUSTED_PASTE_REJECTED',
-          quote,
+          quote: fallbackQuote,
           modelDecision: { recommendation: 'EXECUTE' },
           nowMs,
         });
@@ -310,7 +372,7 @@ export async function runIntentOperatorCli(
       const updated = store.recordOperatorClearance(
         args.intentId,
         {
-          label: 'OPERATOR_REVIEWED',
+          label: args.provenance,
           operator: args.operator.trim(),
           source,
           text,
@@ -326,7 +388,7 @@ export async function runIntentOperatorCli(
         command: 'record-clearance',
         sqliteDbPath: dbPath,
         intentId: args.intentId,
-        provenanceLabel: 'OPERATOR_REVIEWED',
+        provenanceLabel: args.provenance,
         state: updated.state,
         operatorClearance: updated.operatorClearance,
         signingCalls: 0,
@@ -334,13 +396,263 @@ export async function runIntentOperatorCli(
       };
     }
 
-    // reevaluate
+    // --- reevaluate ---
+    const existingIntent = store.getIntent(args.intentId);
+    if (!existingIntent) {
+      throw new Error(`Intent not found: ${args.intentId}`);
+    }
+
+    const provenanceSummary = {
+      liveInputs: [
+        'Groq openai/gpt-oss-20b advisory evaluation',
+        'Hedera Testnet (296) getAmountsOut quote',
+        'Hedera Testnet simulateContract + gas/fee estimate',
+      ],
+      replayedInputs: [
+        existingIntent.operatorClearance?.label ?? 'DEMO_ADAPTED_REPLAY',
+      ],
+      mockedActions: ['Mock SwapSigner + Mock SwapSubmitter (MOCK_SETTLEMENT)'],
+    };
+
+    if (
+      existingIntent.state === 'CONFIRMED' ||
+      existingIntent.executionState === 'CONFIRMED'
+    ) {
+      const dupRes = await runner.reevaluateWithOperatorClearance(
+        args.intentId,
+        {
+          quote: fallbackQuote,
+          modelDecision: { recommendation: 'EXECUTE' },
+          provenanceLabel:
+            existingIntent.operatorClearance?.label ??
+            'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+          nowMs,
+        }
+      );
+      return {
+        command: 'reevaluate',
+        sqliteDbPath: dbPath,
+        settlementMode: 'MOCK_SETTLEMENT',
+        intentId: args.intentId,
+        status: dupRes.status,
+        state: dupRes.intent.state,
+        txHash: dupRes.intent.txHash,
+        nonce: dupRes.intent.nonce,
+        policyReasons: dupRes.intent.policyReasons,
+        provenanceSummary,
+        signingCalls,
+        broadcastCalls,
+      };
+    }
+
+    const op = existingIntent.operatorClearance;
+    if (
+      op === null ||
+      op.label === 'HISTORICAL_MAINNET_V2_CONTEXT' ||
+      nowMs >= op.expiresAtMs
+    ) {
+      const heldRes = await runner.reevaluateWithOperatorClearance(
+        args.intentId,
+        {
+          quote: fallbackQuote,
+          modelDecision: { recommendation: 'HOLD' },
+          provenanceLabel: op?.label ?? 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+          nowMs,
+        }
+      );
+      return {
+        command: 'reevaluate',
+        sqliteDbPath: dbPath,
+        settlementMode: 'MOCK_SETTLEMENT',
+        intentId: args.intentId,
+        status: heldRes.status,
+        state: heldRes.intent.state,
+        activeIncidentId: heldRes.intent.activeIncidentId,
+        policyReasons: heldRes.intent.policyReasons,
+        provenanceSummary,
+        signingCalls,
+        broadcastCalls,
+      };
+    }
+
+    // 1. Evaluate operator-reviewed clearance prose with Groq
+    const modelName = process.env.GROQ_MODEL ?? GROQ_DEFAULT_MODEL;
+    const transport =
+      options.modelTransport ?? new GroqModelTransport({ model: modelName });
+    const noticeForModel: AdvisoryNotice = {
+      noticeId: `op-clearance-${op.incidentId}-rev${op.revision}`,
+      incidentId: op.incidentId,
+      revision: op.revision,
+      publishedAtIso: op.recordedAtIso,
+      sourceId: 'operator-reviewed',
+      provenance: 'adapted',
+      title: `Operator-reviewed clearance (${op.source})`,
+      body: op.text,
+    };
+
+    const modelRes = await evaluateWithModelAdapter(
+      {
+        route: PINNED_V1_ROUTE,
+        notices: [noticeForModel],
+      },
+      transport,
+      { timeoutMs: 45_000 }
+    );
+
+    if (!modelRes.valid || modelRes.recommendation === 'HOLD') {
+      const held = store.transitionAndAppendTimeline({
+        intentId: args.intentId,
+        state: 'HELD',
+        activeIncidentId: existingIntent.activeIncidentId,
+        lastRevision: existingIntent.lastRevision,
+        reasons: [
+          !modelRes.valid ? 'GROQ_VALIDATION_FAILED' : 'GROQ_RECOMMENDED_HOLD',
+        ],
+        stepLabel: 'REEVALUATE_GROQ_BLOCKED',
+        provenanceLabel: op.label,
+        settlementMode: 'MOCK_SETTLEMENT',
+        signingCalls: 0,
+        broadcastCalls: 0,
+        nowMs,
+      });
+      return {
+        command: 'reevaluate',
+        sqliteDbPath: dbPath,
+        settlementMode: 'MOCK_SETTLEMENT',
+        intentId: args.intentId,
+        status: 'HELD',
+        state: held.state,
+        activeIncidentId: held.activeIncidentId,
+        policyReasons: held.policyReasons,
+        groq: {
+          model: modelName,
+          valid: modelRes.valid,
+          recommendation: modelRes.recommendation,
+          validationError: modelRes.validationError,
+          citations: modelRes.parsed?.supportingText ?? [],
+        },
+        provenanceSummary,
+        signingCalls: 0,
+        broadcastCalls: 0,
+      };
+    }
+
+    // 2. Fetch live Hedera Testnet quote & read-only simulation
+    const conversion = convertHbarAmount(FIXED_SMOKE_INPUT_HBAR);
+    const client =
+      options.quoteFetcher && options.simulator
+        ? null
+        : createHederaTestnetClient();
+
+    let liveQuote: QuoteResult;
+    try {
+      liveQuote = options.quoteFetcher
+        ? await options.quoteFetcher()
+        : await fetchVerifiedQuote(client!, conversion.tinybarsQuoteUnits);
+    } catch (err) {
+      const held = store.transitionAndAppendTimeline({
+        intentId: args.intentId,
+        state: 'HELD',
+        activeIncidentId: existingIntent.activeIncidentId,
+        lastRevision: existingIntent.lastRevision,
+        reasons: ['QUOTE_FETCH_FAILED'],
+        stepLabel: 'REEVALUATE_QUOTE_FAILED',
+        provenanceLabel: op.label,
+        settlementMode: 'MOCK_SETTLEMENT',
+        signingCalls: 0,
+        broadcastCalls: 0,
+        nowMs,
+      });
+      return {
+        command: 'reevaluate',
+        sqliteDbPath: dbPath,
+        settlementMode: 'MOCK_SETTLEMENT',
+        intentId: args.intentId,
+        status: 'HELD',
+        state: held.state,
+        policyReasons: held.policyReasons,
+        quoteError: err instanceof Error ? err.message : String(err),
+        provenanceSummary,
+        signingCalls: 0,
+        broadcastCalls: 0,
+      };
+    }
+
+    const minOut = calculateMinOut(
+      liveQuote.expectedSauceOut,
+      DEFAULT_SLIPPAGE_BPS
+    );
+    const deadlineUnix = BigInt(
+      Math.floor(nowMs / 1000) + DEFAULT_DEADLINE_SECONDS
+    );
+
+    const sim = options.simulator
+      ? await options.simulator({ minOut, deadlineUnix })
+      : await simulateSwapReadOnly(client!, {
+          account: OPERATOR_RECIPIENT_EVM,
+          recipient: OPERATOR_RECIPIENT_EVM,
+          weibarsTxValue: conversion.weibarsTxValue,
+          minOut,
+          deadlineUnix,
+        });
+
+    const feeLimitWeibars = parseDecimalToUnits(
+      existingIntent.feeLimitHbar,
+      18
+    );
+    const estimatedFeeOk =
+      sim.estimatedFeeWeibars !== null &&
+      BigInt(sim.estimatedFeeWeibars) <= feeLimitWeibars;
+
+    if (!sim.succeeded || !estimatedFeeOk) {
+      const held = store.transitionAndAppendTimeline({
+        intentId: args.intentId,
+        state: 'HELD',
+        activeIncidentId: existingIntent.activeIncidentId,
+        lastRevision: existingIntent.lastRevision,
+        reasons: [
+          !sim.succeeded ? 'SIMULATION_FAILED' : 'FEE_CEILING_EXCEEDED',
+        ],
+        stepLabel: 'REEVALUATE_SIMULATION_BLOCKED',
+        provenanceLabel: op.label,
+        settlementMode: 'MOCK_SETTLEMENT',
+        signingCalls: 0,
+        broadcastCalls: 0,
+        nowMs,
+      });
+      return {
+        command: 'reevaluate',
+        sqliteDbPath: dbPath,
+        settlementMode: 'MOCK_SETTLEMENT',
+        intentId: args.intentId,
+        status: 'HELD',
+        state: held.state,
+        policyReasons: held.policyReasons,
+        simulation: {
+          succeeded: sim.succeeded,
+          estimatedFeeHbar: sim.estimatedFeeHbar,
+          reason: sim.reason,
+        },
+        provenanceSummary,
+        signingCalls: 0,
+        broadcastCalls: 0,
+      };
+    }
+
+    // 3. All live checks passed -> delegate to IntentLifecycleRunner for atomic MOCK_SETTLEMENT
     const res = await runner.reevaluateWithOperatorClearance(args.intentId, {
-      quote,
-      modelDecision: { recommendation: 'EXECUTE' },
-      provenanceLabel: 'OPERATOR_REVIEWED',
+      quote: {
+        expectedOutUnits: liveQuote.expectedSauceOut.toString(),
+        minOutUnits: minOut.toString(),
+        quotedAtMs: liveQuote.quotedAtMs,
+        estimatedFeeHbar: sim.estimatedFeeHbar ?? '0.30',
+      },
+      modelDecision: {
+        recommendation: modelRes.recommendation,
+      },
+      provenanceLabel: op.label,
       stepLabel: 'REEVALUATE_OPERATOR_CLEARANCE',
-      nowMs,
+      nowMs: Math.max(nowMs, liveQuote.quotedAtMs),
     });
 
     return {
@@ -353,6 +665,24 @@ export async function runIntentOperatorCli(
       txHash: res.intent.txHash,
       nonce: res.intent.nonce,
       policyReasons: res.intent.policyReasons,
+      groq: {
+        model: modelName,
+        valid: modelRes.valid,
+        recommendation: modelRes.recommendation,
+        citations: modelRes.parsed?.supportingText ?? [],
+        latencyMs: modelRes.latencyMs,
+      },
+      liveHederaQuoteAndSimulation: {
+        chainId: liveQuote.chainId,
+        router: SAUCERSWAP_V1_ROUTER.accountId,
+        expectedSauceOut: `${formatUnits(liveQuote.expectedSauceOut, SAUCE_TOKEN.decimals)} SAUCE`,
+        minOut: `${formatUnits(minOut, SAUCE_TOKEN.decimals)} SAUCE`,
+        simulationSucceeded: sim.succeeded,
+        estimatedGas: sim.estimatedGas,
+        estimatedFeeHbar: sim.estimatedFeeHbar,
+        feeLimitHbar: existingIntent.feeLimitHbar,
+      },
+      provenanceSummary,
       signingCalls,
       broadcastCalls,
     };
