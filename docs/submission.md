@@ -3,6 +3,8 @@
 ## Project Name
 **Hedera Swap Preflight**
 
+[Watch the 3-minute demo on YouTube](https://youtu.be/YFCBDp_VmJg)
+
 ## One-Line Tagline
 An AI-gated preflight agent that checks whether incident notices clear a specific SaucerSwap route and prevents a retry from sending a second trade.
 

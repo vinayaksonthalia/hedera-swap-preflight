@@ -1,5 +1,7 @@
 # Hedera Swap Preflight demo
 
+[Watch the final demo on YouTube](https://youtu.be/YFCBDp_VmJg)
+
 Lead with the recorded supervised Testnet run for generation `1796547937216`. The walkthrough works from a clean clone with public Mirror Node access. A wallet, Groq key, `.env`, and private SQLite databases are unnecessary.
 
 ## 1. Verify the recorded run

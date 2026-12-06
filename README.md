@@ -1,5 +1,7 @@
 # Hedera Swap Preflight
 
+[Watch the 3-minute demo on YouTube](https://youtu.be/YFCBDp_VmJg)
+
 A fail-closed, model-gated DeFi execution agent and preflight verifier for **SaucerSwap V1 (`0.0.19264`)** `0.1 HBAR -> SAUCE` swaps on **Hedera Testnet (Chain ID `296`)**.
 
 The agent pairs **Groq (`openai/gpt-oss-20b`)** for structured advisory prose interpretation with a **deterministic policy engine**, **quote-bound transaction builder**, and **SQLite (`node:sqlite`) crash-safe occurrence runner** so that an LLM can block an unsafe swap, **never** override a policy or signer invariant, and **never** double-sign or double-broadcast across crashes or retries.
@@ -131,12 +133,4 @@ npm run workbench
 
 The Gate 4 receipt shows a live model decision followed by a Testnet swap. HCS sequences 1 and 2 document that run retrospectively. In the separate supervised run, sequences 3 and 4 bracket the swap. SETTLED links the earlier HOLD and includes a digest of the later clearance evidence. Hedera Status supplies network context. The advisory policy evaluates route clearance.
 
-[Submission copy](docs/submission.md) · [Recording script](docs/demo-script.md)
-
-## AI Tooling Used
-- **Antigravity** multi-agent workflow with **Gemini 4 Hydrogen (Medium)**
-- **Codex**
-- **Groq** (`openai/gpt-oss-20b`) for live structured advisory evaluation
-- **Local Ollama** (`gemma4:12b-mlx`) for local Gate 3/Gate 4 development & benchmarking
-
-See the [AI development artifacts](docs/ai-development/README.md) for project prompts, the product spec, and planning notes.
+[Submission copy](docs/submission.md) · [Demo walkthrough](docs/demo-script.md) · [AI development disclosure and artifacts](docs/ai-development/README.md)
