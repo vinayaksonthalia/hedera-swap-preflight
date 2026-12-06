@@ -1,6 +1,23 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
+  createHederaTestnetClient,
+  fetchMirrorAccountStatus,
+  fetchVerifiedQuote,
+  simulateSwapReadOnly,
+} from '../adapters/hedera.js';
+import {
+  HEDERA_TESTNET_CHAIN_ID,
+  HEDERA_TESTNET_MIRROR_URL,
+  SAUCE_TOKEN,
+  SAUCERSWAP_V1_ROUTER,
+} from '../preflight/constants.js';
+import {
+  calculateMinOut,
+  convertHbarAmount,
+  formatUnits,
+} from '../preflight/units.js';
+import {
   auditEventKey,
   buildHoldAuditPayload,
   buildSettledAuditPayload,
@@ -12,8 +29,10 @@ import {
   SUPERVISED_HCS_FEE_CEILING_HBAR,
   SUPERVISED_PAYER_ACCOUNT_ID,
   SUPERVISED_SWAP_FEE_CEILING_HBAR,
+  SUPERVISED_SWAP_PRINCIPAL_HBAR,
   SUPERVISED_TOPIC_ID,
   SUPERVISED_TOTAL_FEE_CEILING_HBAR,
+  SUPERVISED_TOTAL_MAX_DEBIT_HBAR,
   SupervisedSettlementOrchestrator,
   type SupervisedHcsSubmitter,
   type SupervisedSwapSigner,
@@ -384,15 +403,122 @@ export async function runMockSettleCli(options: {
   }
 }
 
+export async function runLivePreviewCli(options: {
+  dbPath?: string;
+  intentId: string;
+}): Promise<{ ok: boolean; output: Record<string, unknown> }> {
+  const basePreview = buildSupervisedSettlementPreview({
+    dbPath: options.dbPath,
+    intentId: options.intentId,
+  });
+
+  const client = createHederaTestnetClient();
+  const hbarAmount = convertHbarAmount(SUPERVISED_SWAP_PRINCIPAL_HBAR);
+  const [accountStatus, topicResp, quote] = await Promise.all([
+    fetchMirrorAccountStatus(SUPERVISED_PAYER_ACCOUNT_ID),
+    fetch(`${HEDERA_TESTNET_MIRROR_URL}/topics/${SUPERVISED_TOPIC_ID}`),
+    fetchVerifiedQuote(client, hbarAmount.tinybarsQuoteUnits),
+  ]);
+
+  const topicJson = topicResp.ok
+    ? ((await topicResp.json()) as {
+        topic_id?: string;
+        submit_key?: { _type?: string; key?: string } | null;
+        deleted?: boolean;
+      })
+    : null;
+
+  const minOutUnits = calculateMinOut(quote.expectedSauceOut, 100);
+  const deadlineSeconds = Math.floor(Date.now() / 1000) + 600;
+  const expiryIso = new Date(deadlineSeconds * 1000).toISOString();
+
+  const simulation = await simulateSwapReadOnly(client, {
+    account: accountStatus.evmAddress,
+    recipient: accountStatus.evmAddress,
+    weibarsTxValue: hbarAmount.weibarsTxValue,
+    minOut: minOutUnits,
+    deadlineUnix: BigInt(deadlineSeconds),
+  });
+
+  const ok = Boolean(
+    topicResp.ok &&
+      topicJson?.deleted !== true &&
+      accountStatus.sauceAssociated &&
+      simulation.succeeded
+  );
+
+  return {
+    ok,
+    output: {
+      mode: 'LIVE_READONLY_PREVIEW',
+      liveNetworkWrites: 0,
+      signingCalls: 0,
+      broadcastCalls: 0,
+      intentId: basePreview.intentId,
+      pinnedChecks: {
+        chainId: HEDERA_TESTNET_CHAIN_ID,
+        routerAccountId: SAUCERSWAP_V1_ROUTER.accountId,
+        routerEvmAddress: SAUCERSWAP_V1_ROUTER.evmAddress,
+        topicId: SUPERVISED_TOPIC_ID,
+        topicReachable: topicResp.ok,
+        topicDeleted: topicJson?.deleted ?? null,
+        topicHasSubmitKey: Boolean(topicJson?.submit_key),
+        payerAccountId: accountStatus.accountId,
+        recipientAccountId: accountStatus.accountId,
+        recipientEvmAddress: accountStatus.evmAddress,
+        availableHbar: `${formatUnits(BigInt(accountStatus.hbarBalanceTinybars ?? '0'), 8)} HBAR`,
+        sauceAssociated: accountStatus.sauceAssociated,
+      },
+      quote: {
+        inputHbar: SUPERVISED_SWAP_PRINCIPAL_HBAR,
+        expectedSauceOut: `${formatUnits(quote.expectedSauceOut, SAUCE_TOKEN.decimals)} SAUCE`,
+        expectedOutUnits: quote.expectedSauceOut.toString(),
+        minOut: `${formatUnits(minOutUnits, SAUCE_TOKEN.decimals)} SAUCE (${minOutUnits.toString()} units)`,
+        minOutUnits: minOutUnits.toString(),
+        slippageBps: 100,
+        expiryIso,
+      },
+      simulation: {
+        attempted: simulation.attempted,
+        supported: simulation.supported,
+        succeeded: simulation.succeeded,
+        estimatedGas: simulation.estimatedGas,
+        estimatedFeeHbar: simulation.estimatedFeeHbar,
+        reason: simulation.reason,
+      },
+      enforcedLimits: {
+        swapPrincipalHbar: SUPERVISED_SWAP_PRINCIPAL_HBAR,
+        swapFeeCeilingHbar: SUPERVISED_SWAP_FEE_CEILING_HBAR,
+        hcsTwoMessagesFeeCeilingHbar: SUPERVISED_HCS_FEE_CEILING_HBAR,
+        totalFeeCeilingHbar: SUPERVISED_TOTAL_FEE_CEILING_HBAR,
+        totalMaxDebitHbar: SUPERVISED_TOTAL_MAX_DEBIT_HBAR,
+      },
+      purchaseContext: basePreview.purchaseContext,
+      expectedWriteCount: basePreview.expectedWriteCount,
+      writeBreakdown: basePreview.writeBreakdown,
+      proposedPayloads: basePreview.proposedPayloads,
+      abortConditions: basePreview.abortConditions,
+      unverifiedReadOnly: [
+        'Exact charged HCS submission fee and EVM swap gas cost require live execution/receipt (only fee caps are enforced read-only).',
+        'Whether HEDERA_TESTNET_PRIVATE_KEY matches topic 0.0.11752691 submit_key requires signing/submission.',
+        'Actual nonce consumption, consensus inclusion, and post-swap SAUCE balance delta require live signing & broadcast.',
+      ],
+      liveCommandsForLaterReview: [
+        `npm run supervised-settlement -- --live-preview --db ${options.dbPath ?? '.workbench-intent.sqlite'} --intent-id ${options.intentId}`,
+      ],
+    },
+  };
+}
+
 function parseCliArgs(args: string[]): {
   help: boolean;
-  action: 'preview' | 'mock-hold' | 'mock-settle';
+  action: 'preview' | 'live-preview' | 'mock-hold' | 'mock-settle';
   dbPath?: string;
   intentId?: string;
   error?: string;
 } {
   let help = false;
-  let action: 'preview' | 'mock-hold' | 'mock-settle' = 'preview';
+  let action: 'preview' | 'live-preview' | 'mock-hold' | 'mock-settle' = 'preview';
   let dbPath: string | undefined;
   let intentId: string | undefined;
 
@@ -402,6 +528,8 @@ function parseCliArgs(args: string[]): {
       help = true;
     } else if (arg === '--preview') {
       action = 'preview';
+    } else if (arg === '--live-preview') {
+      action = 'live-preview';
     } else if (arg === '--mock-hold') {
       action = 'mock-hold';
     } else if (arg === '--mock-settle') {
@@ -424,7 +552,7 @@ function parseCliArgs(args: string[]): {
       return {
         help,
         action,
-        error: `Unsupported flag(s): ${arg}. This CLI is mock-only and only supports --preview, --mock-hold, --mock-settle, --db <path>, --intent-id <id>.`,
+        error: `Unsupported flag(s): ${arg}. This CLI supports --preview, --live-preview, --mock-hold, --mock-settle, --db <path>, --intent-id <id>.`,
       };
     }
   }
@@ -436,8 +564,8 @@ async function main(): Promise<void> {
   const parsed = parseCliArgs(process.argv.slice(2));
   if (parsed.help) {
     console.log(
-      'Usage: npm run supervised-settlement -- [--preview | --mock-hold | --mock-settle] [--db <path>] [--intent-id <id>]\n' +
-        'Mock-only supervised HOLD -> swap -> SETTLED CLI (0 live network writes).'
+      'Usage: npm run supervised-settlement -- [--preview | --live-preview | --mock-hold | --mock-settle] [--db <path>] [--intent-id <id>]\n' +
+        'Supervised HOLD -> swap -> SETTLED CLI (0 live network writes).'
     );
     return;
   }
@@ -450,6 +578,13 @@ async function main(): Promise<void> {
 
   const dbPath = parsed.dbPath ?? '.workbench-intent.sqlite';
   const intentId = parsed.intentId ?? SUPERVISED_DEFAULT_INTENT_ID;
+
+  if (parsed.action === 'live-preview') {
+    const res = await runLivePreviewCli({ dbPath: parsed.dbPath, intentId });
+    console.log(JSON.stringify(res.output, null, 2));
+    if (!res.ok) process.exitCode = 1;
+    return;
+  }
 
   if (parsed.action === 'mock-hold') {
     const res = await runMockHoldCli({ dbPath, intentId });

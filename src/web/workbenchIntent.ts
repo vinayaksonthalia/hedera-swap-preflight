@@ -715,10 +715,25 @@ export function getWorkbenchIntentView(
       .get() as { name?: string } | undefined;
 
     if (hasAuditEvents?.name || hasSupervisedSwaps?.name) {
+      const auditCols = hasAuditEvents?.name
+        ? (db
+            .prepare('PRAGMA table_info(supervised_audit_events)')
+            .all() as Array<{ name: string }>)
+        : [];
+      const hasAuditMode = auditCols.some((c) => c.name === 'mode');
+      const swapCols = hasSupervisedSwaps?.name
+        ? (db
+            .prepare('PRAGMA table_info(supervised_swaps)')
+            .all() as Array<{ name: string }>)
+        : [];
+      const hasSwapMode = swapCols.some((c) => c.name === 'mode');
+
       const holdRow = hasAuditEvents?.name
         ? (db
             .prepare(
-              "SELECT state, tx_id, sequence_number, consensus_timestamp FROM supervised_audit_events WHERE intent_id = ? AND phase = 'HOLD' AND purchase_created_at_ms = ?"
+              hasAuditMode
+                ? "SELECT state, tx_id, sequence_number, consensus_timestamp FROM supervised_audit_events WHERE intent_id = ? AND phase = 'HOLD' AND purchase_created_at_ms = ? AND mode = 'MOCK'"
+                : "SELECT state, tx_id, sequence_number, consensus_timestamp FROM supervised_audit_events WHERE intent_id = ? AND phase = 'HOLD' AND purchase_created_at_ms = ?"
             )
             .get(WORKBENCH_INTENT_ID, intent.createdAtMs) as
             | {
@@ -732,7 +747,9 @@ export function getWorkbenchIntentView(
       const settledRow = hasAuditEvents?.name
         ? (db
             .prepare(
-              "SELECT state, tx_id, sequence_number, consensus_timestamp FROM supervised_audit_events WHERE intent_id = ? AND phase = 'SETTLED' AND purchase_created_at_ms = ?"
+              hasAuditMode
+                ? "SELECT state, tx_id, sequence_number, consensus_timestamp FROM supervised_audit_events WHERE intent_id = ? AND phase = 'SETTLED' AND purchase_created_at_ms = ? AND mode = 'MOCK'"
+                : "SELECT state, tx_id, sequence_number, consensus_timestamp FROM supervised_audit_events WHERE intent_id = ? AND phase = 'SETTLED' AND purchase_created_at_ms = ?"
             )
             .get(WORKBENCH_INTENT_ID, intent.createdAtMs) as
             | {
@@ -746,7 +763,9 @@ export function getWorkbenchIntentView(
       const swapRow = hasSupervisedSwaps?.name
         ? (db
             .prepare(
-              'SELECT state, tx_hash, recipient, credited_sauce_units, swap_consensus_timestamp FROM supervised_swaps WHERE intent_id = ? AND purchase_created_at_ms = ?'
+              hasSwapMode
+                ? "SELECT state, tx_hash, recipient, credited_sauce_units, swap_consensus_timestamp FROM supervised_swaps WHERE intent_id = ? AND purchase_created_at_ms = ? AND mode = 'MOCK'"
+                : 'SELECT state, tx_hash, recipient, credited_sauce_units, swap_consensus_timestamp FROM supervised_swaps WHERE intent_id = ? AND purchase_created_at_ms = ?'
             )
             .get(WORKBENCH_INTENT_ID, intent.createdAtMs) as
             | {

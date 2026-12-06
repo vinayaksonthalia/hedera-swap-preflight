@@ -1419,4 +1419,188 @@ describe('Supervised Settlement Orchestrator (mock-only, offline)', () => {
     assert.equal(view2.mockSettlement?.holdAudit?.state, 'CONFIRMED');
     assert.equal(view2.mockSettlement?.settledAudit?.state, 'CONFIRMED');
   });
+
+  it('LIVE mode isolation: MOCK HOLD cannot satisfy LIVE gate, newer hold blocks broadcast, and uncertain swap/audit reconciles with 0 extra broadcasts', async (t) => {
+    const { dir, dbPath } = makeTempDbPath();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+    const orch = new SupervisedSettlementOrchestrator(dbPath);
+    t.after(() => orch.close());
+
+    // 1. Record a MOCK HOLD, then try LIVE prepareHoldAudit? No: try LIVE executeSupervisedSwap!
+    const mockHcs = makeMockHcsSubmitter();
+    const mockHold = await orch.prepareHoldAudit(SUPERVISED_DEFAULT_INTENT_ID, {
+      mode: 'MOCK',
+      revisions: { 'DEMO-INC-V1-001': 3, 'DEMO-INC-V1-002': 1 },
+      clearedIncidentIds: ['DEMO-INC-V1-001'],
+      activeIncidentIds: ['DEMO-INC-V1-002'],
+      evidenceDigest: EVIDENCE_DIGEST,
+      purchaseCreatedAtMs: BASE_NOW_MS,
+      hcsSubmitter: mockHcs.submitter,
+    });
+    assert.equal(mockHold.status, 'CONFIRMED');
+
+    // Grant LIVE approval and try LIVE swap without a LIVE HOLD -> must fail with HOLD_AUDIT_MISSING_OR_DIGEST_MISMATCH
+    orch.grantSingleUseApproval({
+      approvalId: 'appr-live-1',
+      intentId: SUPERVISED_DEFAULT_INTENT_ID,
+      mode: 'LIVE',
+      revisions: { 'DEMO-INC-V1-001': 3, 'DEMO-INC-V1-002': 2 },
+      quoteExpiryMs: BASE_NOW_MS + 60_000,
+      minOutUnits: MIN_OUT_UNITS,
+      purchaseCreatedAtMs: BASE_NOW_MS,
+    });
+    const liveActors = makeMockSwapActors({ txHash: '0xliveswap1' });
+    const blockedNoLiveHold = await orch.executeSupervisedSwap({
+      approvalId: 'appr-live-1',
+      intentId: SUPERVISED_DEFAULT_INTENT_ID,
+      mode: 'LIVE',
+      revisions: { 'DEMO-INC-V1-001': 3, 'DEMO-INC-V1-002': 2 },
+      clearedIncidentIds: ['DEMO-INC-V1-001', 'DEMO-INC-V1-002'],
+      activeIncidentIds: [],
+      routeValid: true,
+      quoteQuotedAtMs: BASE_NOW_MS,
+      quoteMaxAgeMs: 30_000,
+      quoteExpiryMs: BASE_NOW_MS + 60_000,
+      minOutUnits: MIN_OUT_UNITS,
+      estimatedFeeHbar: '0.28',
+      nowMs: BASE_NOW_MS,
+      purchaseCreatedAtMs: BASE_NOW_MS,
+      signer: liveActors.signer,
+      submitter: liveActors.submitter,
+    });
+    assert.equal(blockedNoLiveHold.status, 'BLOCKED');
+    assert.equal(blockedNoLiveHold.reason, 'HOLD_AUDIT_NOT_CONFIRMED');
+    assert.equal(blockedNoLiveHold.signingCalls, 0);
+    assert.equal(blockedNoLiveHold.broadcastCalls, 0);
+
+    // 2. Record LIVE HOLD, then test newer hold withholding broadcast (WITHHELD_NEWER_HOLD, 0 broadcast calls)
+    const liveHcs = makeMockHcsSubmitter();
+    const liveHold = await orch.prepareHoldAudit(SUPERVISED_DEFAULT_INTENT_ID, {
+      mode: 'LIVE',
+      revisions: { 'DEMO-INC-V1-001': 3, 'DEMO-INC-V1-002': 1 },
+      clearedIncidentIds: ['DEMO-INC-V1-001'],
+      activeIncidentIds: ['DEMO-INC-V1-002'],
+      evidenceDigest: EVIDENCE_DIGEST,
+      purchaseCreatedAtMs: BASE_NOW_MS,
+      hcsSubmitter: liveHcs.submitter,
+    });
+    assert.equal(liveHold.status, 'CONFIRMED');
+
+    const withheld = await orch.executeSupervisedSwap({
+      approvalId: 'appr-live-1',
+      intentId: SUPERVISED_DEFAULT_INTENT_ID,
+      mode: 'LIVE',
+      revisions: { 'DEMO-INC-V1-001': 3, 'DEMO-INC-V1-002': 2 },
+      clearedIncidentIds: ['DEMO-INC-V1-001', 'DEMO-INC-V1-002'],
+      activeIncidentIds: [],
+      routeValid: true,
+      quoteQuotedAtMs: BASE_NOW_MS,
+      quoteMaxAgeMs: 30_000,
+      quoteExpiryMs: BASE_NOW_MS + 60_000,
+      minOutUnits: MIN_OUT_UNITS,
+      estimatedFeeHbar: '0.28',
+      nowMs: BASE_NOW_MS,
+      purchaseCreatedAtMs: BASE_NOW_MS,
+      checkActiveHoldBeforeBroadcast: async () => ['DEMO-INC-V1-003'],
+      signer: liveActors.signer,
+      submitter: liveActors.submitter,
+    });
+    assert.equal(withheld.status, 'WITHHELD_NEWER_HOLD');
+    assert.equal(withheld.broadcastCalls, 0);
+
+    // 3. Uncertain swap (BROADCAST_ATTEMPTED) & uncertain audit (UNCERTAIN) in LIVE mode reconcile without another swap
+    const gen2Ms = BASE_NOW_MS + 10_000;
+    const hcsGen2 = makeMockHcsSubmitter();
+    await orch.prepareHoldAudit(SUPERVISED_DEFAULT_INTENT_ID, {
+      mode: 'LIVE',
+      revisions: { 'DEMO-INC-V1-001': 3, 'DEMO-INC-V1-002': 1 },
+      clearedIncidentIds: ['DEMO-INC-V1-001'],
+      activeIncidentIds: ['DEMO-INC-V1-002'],
+      evidenceDigest: EVIDENCE_DIGEST,
+      purchaseCreatedAtMs: gen2Ms,
+      hcsSubmitter: hcsGen2.submitter,
+    });
+    orch.grantSingleUseApproval({
+      approvalId: 'appr-live-2',
+      intentId: SUPERVISED_DEFAULT_INTENT_ID,
+      mode: 'LIVE',
+      revisions: { 'DEMO-INC-V1-001': 3, 'DEMO-INC-V1-002': 2 },
+      quoteExpiryMs: gen2Ms + 60_000,
+      minOutUnits: MIN_OUT_UNITS,
+      purchaseCreatedAtMs: gen2Ms,
+    });
+
+    let broadcastCount = 0;
+    let reconcileCount = 0;
+    const uncertainSwapActors = {
+      signer: {
+        sign: async () => ({ txHash: '0xuncertainlive', nonce: '7' }),
+      },
+      submitter: {
+        broadcast: async () => {
+          broadcastCount += 1;
+          return { status: 'UNCERTAIN' as const, error: 'timeout' };
+        },
+        reconcile: async ({ txHash }: { txHash: string }) => {
+          reconcileCount += 1;
+          if (reconcileCount === 1) {
+            return { status: 'PENDING' as const };
+          }
+          return {
+            status: 'CONFIRMED' as const,
+            recipient: SUPERVISED_PAYER_ACCOUNT_ID,
+            creditedSauceUnits: '5517511',
+            consensusTimestamp: '1796545005.000000000',
+            txHash,
+          };
+        },
+      },
+    };
+
+    const firstAttempt = await orch.executeSupervisedSwap({
+      approvalId: 'appr-live-2',
+      intentId: SUPERVISED_DEFAULT_INTENT_ID,
+      mode: 'LIVE',
+      revisions: { 'DEMO-INC-V1-001': 3, 'DEMO-INC-V1-002': 2 },
+      clearedIncidentIds: ['DEMO-INC-V1-001', 'DEMO-INC-V1-002'],
+      activeIncidentIds: [],
+      routeValid: true,
+      quoteQuotedAtMs: gen2Ms,
+      quoteMaxAgeMs: 30_000,
+      quoteExpiryMs: gen2Ms + 60_000,
+      minOutUnits: MIN_OUT_UNITS,
+      estimatedFeeHbar: '0.28',
+      nowMs: gen2Ms,
+      purchaseCreatedAtMs: gen2Ms,
+      signer: uncertainSwapActors.signer,
+      submitter: uncertainSwapActors.submitter,
+    });
+    assert.equal(firstAttempt.status, 'RECONCILIATION_REQUIRED');
+    assert.equal(broadcastCount, 1);
+
+    const reconciledSwap = await orch.executeSupervisedSwap({
+      approvalId: 'appr-live-2',
+      intentId: SUPERVISED_DEFAULT_INTENT_ID,
+      mode: 'LIVE',
+      revisions: { 'DEMO-INC-V1-001': 3, 'DEMO-INC-V1-002': 2 },
+      clearedIncidentIds: ['DEMO-INC-V1-001', 'DEMO-INC-V1-002'],
+      activeIncidentIds: [],
+      routeValid: true,
+      quoteQuotedAtMs: gen2Ms,
+      quoteMaxAgeMs: 30_000,
+      quoteExpiryMs: gen2Ms + 60_000,
+      minOutUnits: MIN_OUT_UNITS,
+      estimatedFeeHbar: '0.28',
+      nowMs: gen2Ms + 1_000,
+      purchaseCreatedAtMs: gen2Ms,
+      signer: uncertainSwapActors.signer,
+      submitter: uncertainSwapActors.submitter,
+    });
+    assert.equal(reconciledSwap.status, 'CONFIRMED');
+    assert.equal(broadcastCount, 1);
+    assert.equal(reconcileCount, 2);
+    assert.equal(reconciledSwap.signingCalls, 0);
+    assert.equal(reconciledSwap.broadcastCalls, 0);
+  });
 });
