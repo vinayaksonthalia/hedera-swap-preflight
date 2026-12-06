@@ -41,3 +41,18 @@ Use the existing transaction and recorded retry result. Every action in this wal
 > The model and rules tied on both evaluations. Five calls in the first 16-case run were rate-limited and failed closed. The contribution is a cited advisory interpretation with an independent execution gate and verifiable evidence.
 
 [Gate 4 evidence](gate-4-evidence.md) · [HCS publication evidence](hcs-audit-plan.md) · [Setup and benchmark](../README.md)
+
+---
+
+### [3:15 – 4:00] Bonus / Workbench: Persistent Pending Purchase (Two Independent Holds, Read-Only)
+**Command**:
+```bash
+npm run workbench
+```
+Open `http://127.0.0.1:4173` (zero signing/submission; `txHash: none (read-only)` — strictly separate from the recorded Testnet settlement at `0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb`).
+
+**Narration & Flow**:
+1. Click **Start two-incident demo** (`DEMO_ADAPTED_REPLAY`): seeds two independent holds on `0.1 HBAR -> SAUCE` (`DEMO-INC-V1-001` rev `1`: SaucerSwap V1 Router `0.0.19264` swap disruption; `DEMO-INC-V1-002` rev `1`: Hedera Testnet relay congestion) -> status **`HELD`**, `Open incidents: [DEMO-INC-V1-001, DEMO-INC-V1-002]`, `Cleared incidents: []`.
+2. Click **Resolve incident 1 (V1 router)** (`OPERATOR_REVIEWED_ADAPTED_REPLAY`, rev `2`): moves `DEMO-INC-V1-001` to `Cleared incidents`, keeps `DEMO-INC-V1-002` in `Open incidents`, and **stays `HELD`** (persisted across server restarts).
+3. Click **Resolve incident 2 (Testnet relay)** (`OPERATOR_REVIEWED_ADAPTED_REPLAY`, rev `2`): reevaluates Groq + `evaluateAdvisoryState` + live Testnet quote + `simulateContract` + fee + expiry; with `Open incidents: []`, transitions to **`READY_FOR_REVIEW`** (`txHash: none (read-only)`).
+4. Under Diagnostics, click **Trigger newer hold (DEMO-INC-V1-003)**: immediately invalidates readiness back to **`HELD`** (`Open incidents: [DEMO-INC-V1-003]`), proving newer holds override prior readiness.

@@ -533,3 +533,17 @@
 - `npm run build` (`tsc`): Exited `0`.
 - `npm run typecheck` (`tsc --noEmit`): Exited `0`.
 - `npm test` (offline): **118/118 passed** across **22 suites** (0 failed, 0 skipped).
+
+---
+
+## 2026-12-06 — Workbench Two-Incident Persistent Hold Flow (`DEMO_ADAPTED_REPLAY` / `OPERATOR_REVIEWED_ADAPTED_REPLAY`)
+
+### Changes (`src/web/workbenchIntent.ts`, `src/web/server.ts`, `src/web/index.html`, `test/workbench-intent.test.ts`, `docs/demo-script.md`)
+- **Multi-Incident Tracking (`src/web/workbenchIntent.ts`)**:
+  - Persisted `active_incident_ids_json` and `cleared_incident_ids_json` in `workbench_intent_meta` and exposed `activeIncidentIds` / `clearedIncidentIds` on `WorkbenchIntentView`.
+  - Added `scenario: 'single' | 'two_incidents'` on `startWorkbenchDemoIntent` (`two_incidents` seeds `DEMO-INC-V1-001` rev `1` and `DEMO-INC-V1-002` rev `1`, `HELD`, `txHash: null`).
+  - Added `resolve_incident_1` (`OPERATOR_REVIEWED_ADAPTED_REPLAY` rev `2` -> clears `DEMO-INC-V1-001`, stays `HELD` while `DEMO-INC-V1-002` remains open), `resolve_incident_2` (`OPERATOR_REVIEWED_ADAPTED_REPLAY` rev `2` -> full Groq + policy + quote + simulation reevaluation -> `READY_FOR_REVIEW` only when `activeIncidentIds.length === 0`, `txHash: null`), and `new_hold` (`DEMO-INC-V1-003` rev `1` -> reverts `READY_FOR_REVIEW` back to `HELD`). Older/duplicate revisions and untrusted `pasted` notices cannot clear open incidents.
+- **UI & Demo Script (`src/web/index.html`, `docs/demo-script.md`)**:
+  - Displays `Open incidents` and `Cleared incidents`, plus buttons `Start two-incident demo`, `Resolve incident 1 (V1 router)`, `Resolve incident 2 (Testnet relay)`, and Diagnostics `Trigger newer hold (DEMO-INC-V1-003)`.
+  - Updated `docs/demo-script.md` with the two-incident workbench flow (`DEMO_ADAPTED_REPLAY` / `OPERATOR_REVIEWED_ADAPTED_REPLAY` clearly separated from recorded Testnet settlement `0xb882b4ed...`).
+- **Checks**: `npm run build` (`0`), `npm run typecheck` (`0`), `npm test` (**119/119 passed across 22 suites**, including `5/5` in `test/workbench-intent.test.ts`).

@@ -194,6 +194,8 @@
       </div>
       <dl class="transfer">
         <div><dt>Intent ID</dt><dd id="intent-id">intent-workbench-v1-hbar-sauce-01</dd></div>
+        <div><dt>Open incidents</dt><dd id="intent-open-incidents">—</dd></div>
+        <div><dt>Cleared incidents</dt><dd id="intent-cleared-incidents">—</dd></div>
         <div><dt>Source</dt><dd id="intent-source">—</dd></div>
         <div><dt>Scope</dt><dd id="intent-scope">SaucerSwap V1 · Router 0.0.19264 · WHBAR -> SAUCE (Hedera Testnet 296)</dd></div>
         <div><dt>Evidence</dt><dd id="intent-evidence">—</dd></div>
@@ -203,6 +205,9 @@
       </dl>
       <div class="actions" style="flex-wrap: wrap; gap: 8px; margin-top: 12px;">
         <button id="intent-start-btn" class="primary" type="button">Start demo purchase (V2-only hold)</button>
+        <button id="intent-start-two-btn" class="primary" type="button">Start two-incident demo</button>
+        <button id="intent-resolve-1-btn" class="secondary" type="button">Resolve incident 1 (V1 router)</button>
+        <button id="intent-resolve-2-btn" class="secondary" type="button">Resolve incident 2 (Testnet relay)</button>
         <button id="intent-empty-btn" class="secondary" type="button">Test empty update</button>
         <button id="intent-network-btn" class="secondary" type="button">Test live Hedera network</button>
         <button id="intent-pasted-btn" class="secondary" type="button">Apply pasted text</button>
@@ -220,6 +225,7 @@
         <button id="sim-fail-btn" class="secondary" type="button">Simulate Groq failure</button>
         <button id="intent-expired-btn" class="secondary" type="button">Test expired clearance</button>
         <button id="intent-fail-btn" class="secondary" type="button">Test provider failure</button>
+        <button id="intent-new-hold-btn" class="secondary" type="button">Trigger newer hold (DEMO-INC-V1-003)</button>
       </div>
     </details>
     <footer>Read-only advisory check · No wallet required</footer>
@@ -507,6 +513,14 @@
           : view.status === 'HELD'
             ? 'Held'
             : 'Not started';
+      byId('intent-open-incidents').textContent =
+        view.activeIncidentIds && view.activeIncidentIds.length
+          ? view.activeIncidentIds.join(', ')
+          : 'None';
+      byId('intent-cleared-incidents').textContent =
+        view.clearedIncidentIds && view.clearedIncidentIds.length
+          ? view.clearedIncidentIds.join(', ')
+          : 'None';
       byId('intent-source').textContent = view.source || '—';
       byId('intent-scope').textContent = view.scope || '—';
       byId('intent-evidence').textContent = view.evidence || '—';
@@ -567,7 +581,11 @@
       }
     }
 
-    byId('intent-start-btn').addEventListener('click', () => callIntentAction('/api/workbench-intent/start'));
+    byId('intent-start-btn').addEventListener('click', () => callIntentAction('/api/workbench-intent/start', { scenario: 'single' }));
+    byId('intent-start-two-btn').addEventListener('click', () => callIntentAction('/api/workbench-intent/start', { scenario: 'two_incidents' }));
+    byId('intent-resolve-1-btn').addEventListener('click', () => callIntentAction('/api/workbench-intent/evaluate', { kind: 'resolve_incident_1' }));
+    byId('intent-resolve-2-btn').addEventListener('click', () => callIntentAction('/api/workbench-intent/evaluate', { kind: 'resolve_incident_2' }));
+    byId('intent-new-hold-btn').addEventListener('click', () => callIntentAction('/api/workbench-intent/evaluate', { kind: 'new_hold' }));
     byId('intent-empty-btn').addEventListener('click', () => callIntentAction('/api/workbench-intent/evaluate', { kind: 'empty' }));
     byId('intent-network-btn').addEventListener('click', () => callIntentAction('/api/workbench-intent/evaluate', { kind: 'network' }));
     byId('intent-pasted-btn').addEventListener('click', () =>

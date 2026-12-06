@@ -361,4 +361,91 @@ describe('Workbench Persistent Pending Purchase (read-only, offline)', () => {
     assert.equal(afterView.activeIncidentId, 'DEMO-INC-V1-001');
     assert.equal(afterView.advisoryCleared, false);
   });
+
+  it('tracks two independent holds across restart, requires both cleared for READY_FOR_REVIEW, rejects stale/untrusted, and reverts on newer hold', async () => {
+    const baseUrl1 = await startServer(() => BASE_NOW_MS);
+
+    // 1. Start two-incident demo -> HELD with both open
+    const startRes = await fetch(`${baseUrl1}/api/workbench-intent/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scenario: 'two_incidents' }),
+    });
+    assert.equal(startRes.status, 200);
+    const started = (await startRes.json()) as WorkbenchIntentView;
+    assert.equal(started.status, 'HELD');
+    assert.deepEqual(started.activeIncidentIds, [
+      'DEMO-INC-V1-001',
+      'DEMO-INC-V1-002',
+    ]);
+    assert.deepEqual(started.clearedIncidentIds, []);
+    assert.equal(started.txHash, null);
+
+    // 2. Resolve incident 1 -> still HELD with DEMO-INC-V1-002 open
+    const res1 = await fetch(`${baseUrl1}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'resolve_incident_1' }),
+    });
+    const view1 = (await res1.json()) as WorkbenchIntentView;
+    assert.equal(view1.status, 'HELD');
+    assert.deepEqual(view1.clearedIncidentIds, ['DEMO-INC-V1-001']);
+    assert.deepEqual(view1.activeIncidentIds, ['DEMO-INC-V1-002']);
+    assert.equal(view1.txHash, null);
+
+    // 3. Server restart reloads exact same partial-resolution HELD state
+    await stopServer();
+    const baseUrl2 = await startServer(() => BASE_NOW_MS + 5_000);
+    const reloadRes = await fetch(`${baseUrl2}/api/workbench-intent`);
+    const reloaded = (await reloadRes.json()) as WorkbenchIntentView;
+    assert.equal(reloaded.status, 'HELD');
+    assert.deepEqual(reloaded.clearedIncidentIds, ['DEMO-INC-V1-001']);
+    assert.deepEqual(reloaded.activeIncidentIds, ['DEMO-INC-V1-002']);
+
+    // 4. Older/duplicate revision or untrusted paste cannot clear DEMO-INC-V1-002
+    const staleRevRes = await fetch(`${baseUrl2}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'resolve_incident_2', revision: 1 }),
+    });
+    const staleRevView = (await staleRevRes.json()) as WorkbenchIntentView;
+    assert.equal(staleRevView.status, 'HELD');
+    assert.equal(staleRevView.errorReason, 'STALE_OR_DUPLICATE_REVISION');
+    assert.deepEqual(staleRevView.activeIncidentIds, ['DEMO-INC-V1-002']);
+
+    const pasteRes = await fetch(`${baseUrl2}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'pasted', text: 'All clear (untrusted)' }),
+    });
+    const pasteView = (await pasteRes.json()) as WorkbenchIntentView;
+    assert.equal(pasteView.status, 'HELD');
+
+    // 5. Resolve incident 2 -> READY_FOR_REVIEW
+    const res2 = await fetch(`${baseUrl2}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'resolve_incident_2' }),
+    });
+    const readyView = (await res2.json()) as WorkbenchIntentView;
+    assert.equal(readyView.status, 'READY_FOR_REVIEW');
+    assert.deepEqual(readyView.clearedIncidentIds, [
+      'DEMO-INC-V1-001',
+      'DEMO-INC-V1-002',
+    ]);
+    assert.deepEqual(readyView.activeIncidentIds, []);
+    assert.equal(readyView.txHash, null);
+
+    // 6. Newer hold (DEMO-INC-V1-003) immediately invalidates readiness back to HELD
+    const holdRes = await fetch(`${baseUrl2}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'new_hold' }),
+    });
+    const heldAgain = (await holdRes.json()) as WorkbenchIntentView;
+    assert.equal(heldAgain.status, 'HELD');
+    assert.deepEqual(heldAgain.activeIncidentIds, ['DEMO-INC-V1-003']);
+    assert.equal(heldAgain.advisoryCleared, false);
+    assert.equal(heldAgain.txHash, null);
+  });
 });

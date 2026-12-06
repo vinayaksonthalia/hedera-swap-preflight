@@ -475,8 +475,15 @@ export function createWorkbenchServer(options?: {
       }
 
       if (method === 'POST' && urlPath === '/api/workbench-intent/start') {
+        const body = await readJsonBody(req);
+        const scenario =
+          body.scenario === 'two_incidents' ? 'two_incidents' : 'single';
         const nowMs = options?.nowFn ? options.nowFn() : Date.now();
-        sendJson(res, 200, startWorkbenchDemoIntent(workbenchDbPath, nowMs));
+        sendJson(
+          res,
+          200,
+          startWorkbenchDemoIntent(workbenchDbPath, { scenario, nowMs })
+        );
         return;
       }
 
@@ -487,11 +494,14 @@ export function createWorkbenchServer(options?: {
           kind !== 'empty' &&
           kind !== 'pasted' &&
           kind !== 'network' &&
-          kind !== 'operator_replay'
+          kind !== 'operator_replay' &&
+          kind !== 'resolve_incident_1' &&
+          kind !== 'resolve_incident_2' &&
+          kind !== 'new_hold'
         ) {
           sendJson(res, 400, {
             error:
-              'Invalid kind; expected "empty" | "pasted" | "network" | "operator_replay"',
+              'Invalid kind; expected "empty" | "pasted" | "network" | "operator_replay" | "resolve_incident_1" | "resolve_incident_2" | "new_hold"',
           });
           return;
         }
@@ -504,6 +514,7 @@ export function createWorkbenchServer(options?: {
           kind: kind as WorkbenchUpdateKind,
           text: typeof body.text === 'string' ? body.text : undefined,
           title: typeof body.title === 'string' ? body.title : undefined,
+          revision: typeof body.revision === 'number' ? body.revision : undefined,
           nowFn,
           simulateExpired: body.simulateExpired === true,
           simulateFailure: body.simulateFailure === true,

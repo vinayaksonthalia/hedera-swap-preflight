@@ -81,6 +81,8 @@ export interface WorkbenchIntentView {
   estimatedFeeHbar: string | null;
   txHash: null;
   activeIncidentId: string | null;
+  activeIncidentIds: string[];
+  clearedIncidentIds: string[];
   advisoryCleared: boolean;
   clearanceExpiresAtMs: number | null;
   duplicateIgnored?: boolean;
@@ -92,11 +94,16 @@ export interface WorkbenchIntentView {
   timeline: IntentTimelineEntry[];
 }
 
+export type WorkbenchScenario = 'single' | 'two_incidents';
+
 export type WorkbenchUpdateKind =
   | 'empty'
   | 'pasted'
   | 'network'
-  | 'operator_replay';
+  | 'operator_replay'
+  | 'resolve_incident_1'
+  | 'resolve_incident_2'
+  | 'new_hold';
 
 export interface WorkbenchIntentDependencies {
   modelTransport?: ModelTransport;
@@ -116,6 +123,8 @@ interface WorkbenchMetaRow {
   estimated_fee_hbar: string | null;
   quote_quoted_at_ms: number | null;
   max_quote_age_ms: number | null;
+  active_incident_ids_json?: string | null;
+  cleared_incident_ids_json?: string | null;
 }
 
 function ensureMetaTable(db: DatabaseSync): void {
@@ -127,7 +136,9 @@ function ensureMetaTable(db: DatabaseSync): void {
       expected_sauce_out TEXT,
       estimated_fee_hbar TEXT,
       quote_quoted_at_ms INTEGER,
-      max_quote_age_ms INTEGER
+      max_quote_age_ms INTEGER,
+      active_incident_ids_json TEXT,
+      cleared_incident_ids_json TEXT
     );
   `);
   const cols = db
@@ -139,6 +150,12 @@ function ensureMetaTable(db: DatabaseSync): void {
   }
   if (!names.has('max_quote_age_ms')) {
     db.exec('ALTER TABLE workbench_intent_meta ADD COLUMN max_quote_age_ms INTEGER;');
+  }
+  if (!names.has('active_incident_ids_json')) {
+    db.exec('ALTER TABLE workbench_intent_meta ADD COLUMN active_incident_ids_json TEXT;');
+  }
+  if (!names.has('cleared_incident_ids_json')) {
+    db.exec('ALTER TABLE workbench_intent_meta ADD COLUMN cleared_incident_ids_json TEXT;');
   }
 }
 
@@ -152,15 +169,17 @@ function saveWorkbenchMeta(
     db.prepare(
       `INSERT INTO workbench_intent_meta (
         intent_id, source_label, evidence_text, expected_sauce_out, estimated_fee_hbar,
-        quote_quoted_at_ms, max_quote_age_ms
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        quote_quoted_at_ms, max_quote_age_ms, active_incident_ids_json, cleared_incident_ids_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(intent_id) DO UPDATE SET
         source_label = excluded.source_label,
         evidence_text = excluded.evidence_text,
         expected_sauce_out = excluded.expected_sauce_out,
         estimated_fee_hbar = excluded.estimated_fee_hbar,
         quote_quoted_at_ms = excluded.quote_quoted_at_ms,
-        max_quote_age_ms = excluded.max_quote_age_ms`
+        max_quote_age_ms = excluded.max_quote_age_ms,
+        active_incident_ids_json = COALESCE(excluded.active_incident_ids_json, workbench_intent_meta.active_incident_ids_json),
+        cleared_incident_ids_json = COALESCE(excluded.cleared_incident_ids_json, workbench_intent_meta.cleared_incident_ids_json)`
     ).run(
       meta.intent_id,
       meta.source_label,
@@ -168,7 +187,9 @@ function saveWorkbenchMeta(
       meta.expected_sauce_out,
       meta.estimated_fee_hbar,
       meta.quote_quoted_at_ms,
-      meta.max_quote_age_ms
+      meta.max_quote_age_ms,
+      meta.active_incident_ids_json ?? null,
+      meta.cleared_incident_ids_json ?? null
     );
   } finally {
     db.close();
@@ -261,6 +282,18 @@ function computeStaleReason(
   return null;
 }
 
+function parseIncidentList(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 function toView(
   intent: IntentRecord | null,
   timeline: IntentTimelineEntry[],
@@ -287,6 +320,8 @@ function toView(
       estimatedFeeHbar: null,
       txHash: null,
       activeIncidentId: null,
+      activeIncidentIds: [],
+      clearedIncidentIds: [],
       advisoryCleared: false,
       clearanceExpiresAtMs: null,
       stalePreflight: false,
@@ -296,9 +331,17 @@ function toView(
     };
   }
 
+  const activeIncidentIds = meta?.active_incident_ids_json
+    ? parseIncidentList(meta.active_incident_ids_json)
+    : intent.activeIncidentId
+      ? [intent.activeIncidentId]
+      : [];
+  const clearedIncidentIds = parseIncidentList(meta?.cleared_incident_ids_json);
+
   const baseReady =
     intent.advisoryCleared &&
     intent.activeIncidentId === null &&
+    activeIncidentIds.length === 0 &&
     intent.state !== 'HELD';
 
   const detectedStaleReason = baseReady
@@ -321,6 +364,8 @@ function toView(
     estimatedFeeHbar: meta?.estimated_fee_hbar ?? null,
     txHash: null,
     activeIncidentId: intent.activeIncidentId,
+    activeIncidentIds,
+    clearedIncidentIds,
     advisoryCleared: ready ? intent.advisoryCleared : false,
     clearanceExpiresAtMs: intent.clearanceExpiresAtMs,
     duplicateIgnored: overrides?.duplicateIgnored,
@@ -456,8 +501,18 @@ export function getWorkbenchIntentView(
 
 export function startWorkbenchDemoIntent(
   dbPath: string = WORKBENCH_INTENT_DB_PATH,
-  nowMs: number = Date.now()
+  nowOrOptions:
+    | number
+    | { scenario?: WorkbenchScenario; nowMs?: number } = Date.now()
 ): WorkbenchIntentView {
+  const scenario: WorkbenchScenario =
+    typeof nowOrOptions === 'object'
+      ? (nowOrOptions.scenario ?? 'single')
+      : 'single';
+  const nowMs =
+    typeof nowOrOptions === 'number'
+      ? nowOrOptions
+      : (nowOrOptions.nowMs ?? Date.now());
   // Reset only the workbench demo intent row if it already exists.
   if (fs.existsSync(dbPath)) {
     const rawDb = new DatabaseSync(dbPath);
@@ -502,6 +557,56 @@ export function startWorkbenchDemoIntent(
       nowMs,
     });
 
+    if (scenario === 'two_incidents') {
+      const updated = store.transitionAndAppendTimeline({
+        intentId: WORKBENCH_INTENT_ID,
+        state: 'HELD',
+        activeIncidentId: 'DEMO-INC-V1-001',
+        lastRevision: 1,
+        incidentRevisions: {
+          'DEMO-INC-V1-001': 1,
+          'DEMO-INC-V1-002': 1,
+        },
+        advisoryCleared: false,
+        clearanceEvidence: null,
+        clearanceExpiresAtMs: null,
+        reasons: [
+          'ACTIVE_INCIDENT_HOLD',
+          'TWO_INDEPENDENT_HOLDS:DEMO-INC-V1-001,DEMO-INC-V1-002',
+        ],
+        stepLabel: 'START_TWO_INCIDENT_HOLDS',
+        provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+        settlementMode: 'READ_ONLY_WORKBENCH',
+        signingCalls: 0,
+        broadcastCalls: 0,
+        nowMs,
+      });
+
+      const meta: WorkbenchMetaRow = {
+        intent_id: WORKBENCH_INTENT_ID,
+        source_label: 'DEMO_ADAPTED_REPLAY (2 independent holds)',
+        evidence_text:
+          'DEMO-INC-V1-001 (SaucerSwap V1 Router 0.0.19264 swap disruption) & DEMO-INC-V1-002 (Hedera Testnet relay congestion affecting 0.0.19264 swaps).',
+        expected_sauce_out: null,
+        estimated_fee_hbar: null,
+        quote_quoted_at_ms: null,
+        max_quote_age_ms: null,
+        active_incident_ids_json: JSON.stringify([
+          'DEMO-INC-V1-001',
+          'DEMO-INC-V1-002',
+        ]),
+        cleared_incident_ids_json: JSON.stringify([]),
+      };
+      saveWorkbenchMeta(dbPath, meta);
+      return toView(
+        updated,
+        store.getTimeline(WORKBENCH_INTENT_ID),
+        meta,
+        undefined,
+        nowMs
+      );
+    }
+
     const partialNotices = buildPartialV2Notices(nowMs);
     const evalRes = evaluateAdvisoryState({
       occurrenceKey: WORKBENCH_INTENT_ID,
@@ -539,6 +644,8 @@ export function startWorkbenchDemoIntent(
       estimated_fee_hbar: null,
       quote_quoted_at_ms: null,
       max_quote_age_ms: null,
+      active_incident_ids_json: JSON.stringify(['DEMO-INC-V1-001']),
+      cleared_incident_ids_json: JSON.stringify([]),
     };
     saveWorkbenchMeta(dbPath, meta);
 
@@ -556,6 +663,7 @@ export async function evaluateWorkbenchIntentUpdate(
     title?: string;
     nowMs?: number;
     nowFn?: () => number;
+    revision?: number;
     simulateExpired?: boolean;
     simulateFailure?: boolean;
   } & WorkbenchIntentDependencies
@@ -697,7 +805,180 @@ export async function evaluateWorkbenchIntentUpdate(
       return toView(updated, store.getTimeline(WORKBENCH_INTENT_ID), meta);
     }
 
-    // kind === 'operator_replay'
+    if (params.kind === 'new_hold') {
+      const currentActive = parseIncidentList(existingMeta?.active_incident_ids_json);
+      const nextActive = currentActive.includes('DEMO-INC-V1-003')
+        ? currentActive
+        : [...currentActive, 'DEMO-INC-V1-003'];
+      const currentCleared = parseIncidentList(existingMeta?.cleared_incident_ids_json);
+      const nextRevisions = {
+        ...intent.incidentRevisions,
+        'DEMO-INC-V1-003': Math.max(
+          intent.incidentRevisions['DEMO-INC-V1-003'] ?? 0,
+          1
+        ),
+      };
+      const updated = store.transitionAndAppendTimeline({
+        intentId: WORKBENCH_INTENT_ID,
+        state: 'HELD',
+        activeIncidentId: 'DEMO-INC-V1-003',
+        lastRevision: 1,
+        incidentRevisions: nextRevisions,
+        advisoryCleared: false,
+        clearanceEvidence: null,
+        clearanceExpiresAtMs: null,
+        reasons: ['ACTIVE_INCIDENT_HOLD', 'NEW_HOLD_INVALIDATED_READINESS'],
+        stepLabel: 'NEW_HOLD_DEMO_INC_V1_003',
+        provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+        settlementMode: 'READ_ONLY_WORKBENCH',
+        signingCalls: 0,
+        broadcastCalls: 0,
+        nowMs,
+      });
+      const meta: WorkbenchMetaRow = {
+        intent_id: WORKBENCH_INTENT_ID,
+        source_label: 'DEMO_ADAPTED_REPLAY (DEMO-INC-V1-003 rev 1)',
+        evidence_text:
+          'New SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE slippage anomaly detected; swaps paused.',
+        expected_sauce_out: null,
+        estimated_fee_hbar: null,
+        quote_quoted_at_ms: null,
+        max_quote_age_ms: null,
+        active_incident_ids_json: JSON.stringify(nextActive),
+        cleared_incident_ids_json: JSON.stringify(currentCleared),
+      };
+      saveWorkbenchMeta(dbPath, meta);
+      return toView(updated, store.getTimeline(WORKBENCH_INTENT_ID), meta, undefined, nowMs);
+    }
+
+    if (
+      params.kind === 'resolve_incident_1' ||
+      params.kind === 'resolve_incident_2'
+    ) {
+      const targetIncidentId =
+        params.kind === 'resolve_incident_1'
+          ? 'DEMO-INC-V1-001'
+          : 'DEMO-INC-V1-002';
+      const incomingRev = params.revision ?? 2;
+      const prevRev = intent.incidentRevisions[targetIncidentId] ?? 0;
+      const currentActive = existingMeta?.active_incident_ids_json
+        ? parseIncidentList(existingMeta.active_incident_ids_json)
+        : intent.activeIncidentId
+          ? [intent.activeIncidentId]
+          : [];
+      const currentCleared = parseIncidentList(
+        existingMeta?.cleared_incident_ids_json
+      );
+
+      // Older or duplicate revision must NEVER clear an open incident or produce readiness.
+      if (incomingRev <= prevRev) {
+        const updated = store.transitionAndAppendTimeline({
+          intentId: WORKBENCH_INTENT_ID,
+          state: 'HELD',
+          activeIncidentId: currentActive[0] ?? intent.activeIncidentId,
+          lastRevision: intent.lastRevision,
+          incidentRevisions: intent.incidentRevisions,
+          advisoryCleared: false,
+          clearanceEvidence: null,
+          clearanceExpiresAtMs: null,
+          reasons: [
+            'STALE_OR_DUPLICATE_REVISION',
+            `REVISION_${incomingRev}_NOT_NEWER_THAN_${prevRev}`,
+          ],
+          stepLabel: `${params.kind.toUpperCase()}_STALE_REV_IGNORED`,
+          provenanceLabel: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+          settlementMode: 'READ_ONLY_WORKBENCH',
+          signingCalls: 0,
+          broadcastCalls: 0,
+          nowMs,
+        });
+        return toView(
+          updated,
+          store.getTimeline(WORKBENCH_INTENT_ID),
+          existingMeta,
+          { errorReason: 'STALE_OR_DUPLICATE_REVISION' },
+          nowMs
+        );
+      }
+
+      const remainingActive = currentActive.filter(
+        (id) => id !== targetIncidentId
+      );
+      const nextCleared = currentCleared.includes(targetIncidentId)
+        ? currentCleared
+        : [...currentCleared, targetIncidentId];
+      const nextRevisions = {
+        ...intent.incidentRevisions,
+        [targetIncidentId]: incomingRev,
+      };
+
+      const evidenceText =
+        targetIncidentId === 'DEMO-INC-V1-001'
+          ? 'Resolved DEMO-INC-V1-001: SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swap routing restored.'
+          : 'Resolved DEMO-INC-V1-002: Hedera Testnet relay congestion affecting 0.0.19264 swaps cleared.';
+
+      // If other incidents remain open, MUST stay HELD!
+      if (remainingActive.length > 0) {
+        const updated = store.transitionAndAppendTimeline({
+          intentId: WORKBENCH_INTENT_ID,
+          state: 'HELD',
+          activeIncidentId: remainingActive[0],
+          lastRevision: incomingRev,
+          incidentRevisions: nextRevisions,
+          advisoryCleared: false,
+          clearanceEvidence: null,
+          clearanceExpiresAtMs: null,
+          reasons: [
+            `CLEARED:${targetIncidentId}`,
+            `OPEN_INCIDENTS_REMAINING:${remainingActive.join(',')}`,
+          ],
+          stepLabel: `CLEARED_${targetIncidentId}_STILL_HELD`,
+          provenanceLabel: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+          settlementMode: 'READ_ONLY_WORKBENCH',
+          signingCalls: 0,
+          broadcastCalls: 0,
+          nowMs,
+        });
+        const meta: WorkbenchMetaRow = {
+          intent_id: WORKBENCH_INTENT_ID,
+          source_label: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+          evidence_text: `${evidenceText} Still held by: ${remainingActive.join(', ')}.`,
+          expected_sauce_out: null,
+          estimated_fee_hbar: null,
+          quote_quoted_at_ms: null,
+          max_quote_age_ms: null,
+          active_incident_ids_json: JSON.stringify(remainingActive),
+          cleared_incident_ids_json: JSON.stringify(nextCleared),
+        };
+        saveWorkbenchMeta(dbPath, meta);
+        return toView(
+          updated,
+          store.getTimeline(WORKBENCH_INTENT_ID),
+          meta,
+          undefined,
+          nowMs
+        );
+      }
+
+      // All open incidents cleared: update metadata & incidentRevisions, then fall through
+      // to full purchase reevaluation (Groq + evaluateAdvisoryState + quote + simulation + fee + expiry).
+      intent.incidentRevisions = nextRevisions;
+      intent.activeIncidentId = null;
+      const preReadyMeta: WorkbenchMetaRow = {
+        intent_id: WORKBENCH_INTENT_ID,
+        source_label: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+        evidence_text: evidenceText,
+        expected_sauce_out: null,
+        estimated_fee_hbar: null,
+        quote_quoted_at_ms: null,
+        max_quote_age_ms: null,
+        active_incident_ids_json: JSON.stringify([]),
+        cleared_incident_ids_json: JSON.stringify(nextCleared),
+      };
+      saveWorkbenchMeta(dbPath, preReadyMeta);
+    }
+
+    // kind === 'operator_replay' (or final resolve_incident_1/2 with 0 remaining active incidents)
     const purchaseCreatedAtMs = intent.createdAtMs;
     const staleIfAlreadyReady =
       intent.advisoryCleared && intent.activeIncidentId === null && intent.state !== 'HELD'
@@ -1050,6 +1331,12 @@ export async function evaluateWorkbenchIntentUpdate(
       nowMs: postAsyncNowMs,
     });
 
+    const refreshedMeta = loadWorkbenchMeta(dbPath, WORKBENCH_INTENT_ID);
+    const finalCleared =
+      params.kind === 'resolve_incident_1' || params.kind === 'resolve_incident_2'
+        ? parseIncidentList(refreshedMeta?.cleared_incident_ids_json)
+        : ['DEMO-INC-V1-001'];
+
     const meta: WorkbenchMetaRow = {
       intent_id: WORKBENCH_INTENT_ID,
       source_label: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
@@ -1058,6 +1345,8 @@ export async function evaluateWorkbenchIntentUpdate(
       estimated_fee_hbar: estimatedFeeHbar,
       quote_quoted_at_ms: quote.quotedAtMs,
       max_quote_age_ms: WORKBENCH_MAX_QUOTE_AGE_MS,
+      active_incident_ids_json: JSON.stringify([]),
+      cleared_incident_ids_json: JSON.stringify(finalCleared),
     };
     saveWorkbenchMeta(dbPath, meta);
 
