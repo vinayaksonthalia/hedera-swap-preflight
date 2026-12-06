@@ -486,3 +486,23 @@
 - `npm run build` (`tsc`): Exited `0`.
 - `npm run typecheck` (`tsc --noEmit`): Exited `0`.
 - `npm test` (offline): **89/89 passed** across **18 suites** (0 failed, 0 skipped).
+
+---
+
+## 2026-12-06 — 24-Case Challenge Benchmark & Workbench Decision Clarity
+
+### 24-Case Challenge Benchmark (`test/fixtures/challenge-cases.ts`, `src/cli/benchmarkChallenge.ts`, `test/challenge-cases.test.ts`)
+- Added 24 frozen challenge cases (`12` `development` + `12` `held-out`, zero `incidentFamily` leakage) with sourced historical references (`status.hedera.com/api/v2/incidents/khjx7f06ggp1.json`, `5pw2p9yvbsg0.json`, `https://t.me/SaucerStatus/32`, `33`, `23`) plus `adapted`/`synthetic` labels, documented in `docs/challenge-benchmark.md`.
+- `npm run benchmark:challenge` (`openai/gpt-oss-20b`, `reasoning_effort: "low"`, `1200ms` pacing):
+  - `development`: `12/12` rules, `12/12` raw model, `12/12` combined (`0` unsafe allows, `0` rate limits, median `621ms`).
+  - `held-out`: `12/12` rules, `6/12` raw model, `9/12` combined (`0` unsafe allows, `3` unnecessary holds, `6` HTTP 429 rate limits failing closed to `HOLD` e.g. `chal-ho-04-clearance-restored`, median `228ms`).
+
+### Workbench Decision Clarity & Fail-Closed UI (`src/web/server.ts`, `src/web/index.html`, `test/workbench.test.ts`)
+- Added `decisionBreakdown` (`affectedRoute`, `noticedScope`, `missingEvidence`, `modelUnavailable`) on `/api/check` responses (returning HTTP `200` with `policyOutcome`, `decisionBreakdown`, and `combinedOutcome` even when `modelValid === false`).
+- Updated `src/web/index.html` to auto-expand `#check-evidence` on check completion and preserve `policyOutcome`, `affectedRoute`, and `missingEvidence` alongside `"Model interpretation unavailable (fail-closed to Hold)"` and `#retry-btn` when Groq fails.
+- Updated `test/workbench.test.ts` assertions for `decisionBreakdown`.
+
+### Checks
+- `npm run build` (`tsc`): Exited `0`.
+- `npm run typecheck` (`tsc --noEmit`): Exited `0`.
+- `npm test` (offline): **114/114 passed** across **21 suites** (0 failed, 0 skipped).

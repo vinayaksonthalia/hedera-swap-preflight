@@ -291,11 +291,11 @@
       }
     });
 
-    function setStatus(state, title, message) {
+    function setStatus(state, title, message, showRetry = false) {
       byId('status-panel').dataset.state = state;
       byId('state-title').textContent = title;
       byId('state-message').textContent = message;
-      retryBtn.hidden = state !== 'error';
+      retryBtn.hidden = !(state === 'error' || showRetry);
     }
 
     function resetEvidence() {
@@ -364,21 +364,44 @@
 
     function showDecision(data, notices) {
       const { combinedOutcome, policyOutcome, modelRecommendation, model } = data;
+      const breakdown = data.decisionBreakdown ?? {};
+      const modelUnavailable = data.modelValid === false || breakdown.modelUnavailable === true;
       const policyReasons = policyOutcome.reasons ?? [];
       const [reason] = policyReasons;
       const modelHeld = combinedOutcome === 'HOLD' && policyOutcome.privateOutcome !== 'HOLD';
-      const message = modelHeld
+      const defaultMessage = modelHeld
         ? 'The model could not establish clearance.'
         : shortReasons[reason] ?? reasons[reason] ?? 'See the policy and model evidence for this check.';
       const state = combinedOutcome === 'ELIGIBLE_UNDER_POLICY' ? 'eligible' : combinedOutcome.toLowerCase();
-      setStatus(state, outcomeLabels[combinedOutcome], message);
+      if (modelUnavailable) {
+        const errDetail = data.modelValidationError ? ' ' + data.modelValidationError : '';
+        setStatus(
+          state,
+          'Model interpretation unavailable (fail-closed to Hold)',
+          'No swap was sent.' + errDetail,
+          true
+        );
+      } else {
+        setStatus(state, outcomeLabels[combinedOutcome], defaultMessage, false);
+      }
+
       evidence.replaceChildren();
       const details = add(evidence, 'dl');
+      add(details, 'dt', 'Affected route');
+      add(details, 'dd', breakdown.affectedRoute || 'SaucerSwap V1 · Router 0.0.19264 · WHBAR -> SAUCE (Hedera Testnet 296)');
       add(details, 'dt', 'Policy outcome');
       const policyExplanation = policyReasons.map((code) => reasons[code]).filter(Boolean).join(' ');
       add(details, 'dd', [outcomeLabels[policyOutcome.privateOutcome], policyExplanation].filter(Boolean).join(' · '));
+      add(details, 'dt', 'What would change the decision');
+      add(details, 'dd', breakdown.missingEvidence || 'See policy evidence above.');
       add(details, 'dt', 'Model recommendation · ' + model);
-      add(details, 'dd', modelRecommendation === 'EXECUTE' ? 'Would proceed' : 'Hold');
+      add(
+        details,
+        'dd',
+        modelUnavailable
+          ? 'Model interpretation unavailable (fail-closed to Hold)' + (data.modelValidationError ? ' · ' + data.modelValidationError : '')
+          : [modelRecommendation === 'EXECUTE' ? 'Would proceed' : 'Hold', breakdown.noticedScope ? 'Scope: ' + breakdown.noticedScope : ''].filter(Boolean).join(' · ')
+      );
       const citations = data.supportingCitations ?? [];
       add(evidence, 'strong', citations.length ? 'Quoted notice evidence' : 'The model returned no supporting quotes.');
       for (const quote of citations) {
@@ -389,6 +412,7 @@
         add(figure, 'blockquote', '“' + quote + '”');
       }
       evidenceButton.hidden = false;
+      setEvidenceExpanded(true);
     }
 
     async function runEvaluation(simulateFailure = false) {
@@ -420,7 +444,7 @@
         if (activeCheck !== controller) return;
         const data = await response.json();
         if (activeCheck !== controller) return;
-        if (!response.ok || data.modelValid !== true) throw new Error();
+        if (!response.ok) throw new Error();
         showDecision(data, example?.notices ?? [{ title: data.notice.title, body: data.notice.body }]);
       } catch {
         if (activeCheck === controller) {

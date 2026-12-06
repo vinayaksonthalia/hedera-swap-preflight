@@ -93,6 +93,18 @@ describe('Wallet-Free Advisory Workbench (offline tests)', () => {
             ],
           });
         }
+        if (userPrompt.includes('demo-replay-inc-1-rev2')) {
+          return JSON.stringify({
+            recommendation: 'HOLD',
+            relevantNoticeIds: ['demo-replay-inc-1-rev2'],
+            affectedRoute: 'SaucerSwap V2 only',
+            incidentStatus: 'PARTIAL_CLEARANCE',
+            clearedScope: 'V2 only',
+            supportingText: [
+              'SaucerSwap V2 swaps on Hedera Testnet are restored; V1 swap routing on 0.0.19264 remains under investigation.',
+            ],
+          });
+        }
         return JSON.stringify({
           recommendation: 'HOLD',
           relevantNoticeIds: ['user-notice-1'],
@@ -122,8 +134,26 @@ describe('Wallet-Free Advisory Workbench (offline tests)', () => {
     assert.equal(pasteJson.signerInvoked, false);
     assert.equal(pasteJson.privateKeyLoaded, false);
     assert.equal(pasteJson.occurrenceDbOpened, false);
+    const pasteBreakdown = pasteJson.decisionBreakdown as Record<string, unknown>;
+    assert.match(String(pasteBreakdown.affectedRoute), /0\.0\.19264/);
+    assert.match(String(pasteBreakdown.missingEvidence), /allowlisted status feed/i);
+    assert.equal(pasteBreakdown.modelUnavailable, false);
 
-    // 2. Trusted demo example (Step 2 matching clearance)
+    // 2. Partial V2 clearance example -> PARTIAL_CLEARANCE_HOLD + missingEvidence
+    const partialRes = await fetch(`${baseUrl}/api/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exampleId: 'demo-step1-partial' }),
+    });
+    assert.equal(partialRes.status, 200);
+    const partialJson = (await partialRes.json()) as Record<string, unknown>;
+    assert.equal(partialJson.combinedOutcome, 'HOLD');
+    const partialBreakdown = partialJson.decisionBreakdown as Record<string, unknown>;
+    assert.match(String(partialBreakdown.affectedRoute), /0\.0\.19264/);
+    assert.match(String(partialBreakdown.missingEvidence), /Explicit restoration notice for SaucerSwap V1/);
+    assert.equal(partialBreakdown.modelUnavailable, false);
+
+    // 3. Trusted demo example (Step 2 matching clearance)
     const demoRes = await fetch(`${baseUrl}/api/check`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -137,13 +167,17 @@ describe('Wallet-Free Advisory Workbench (offline tests)', () => {
     assert.equal(demoJson.signerInvoked, false);
     assert.equal(demoJson.privateKeyLoaded, false);
     assert.equal(demoJson.occurrenceDbOpened, false);
+    const demoBreakdown = demoJson.decisionBreakdown as Record<string, unknown>;
+    assert.match(String(demoBreakdown.affectedRoute), /0\.0\.19264/);
+    assert.match(String(demoBreakdown.missingEvidence), /^None/);
+    assert.equal(demoBreakdown.modelUnavailable, false);
 
-    // 3. Simulated Groq failure -> fail-closed HOLD + error reason
+    // 4. Simulated Groq failure -> fail-closed HOLD + policyOutcome preserved + modelUnavailable: true
     const failRes = await fetch(`${baseUrl}/api/check`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        text: 'SaucerSwap V1 swaps operational.',
+        exampleId: 'demo-step2-matching',
         simulateFailure: true,
       }),
     });
@@ -151,6 +185,13 @@ describe('Wallet-Free Advisory Workbench (offline tests)', () => {
     const failJson = (await failRes.json()) as Record<string, unknown>;
     assert.equal(failJson.modelValid, false);
     assert.equal(failJson.modelRecommendation, 'HOLD');
+    assert.equal(failJson.combinedOutcome, 'HOLD');
+    const failPolicy = failJson.policyOutcome as Record<string, unknown>;
+    assert.equal(failPolicy.privateOutcome, 'ELIGIBLE_UNDER_POLICY');
+    const failBreakdown = failJson.decisionBreakdown as Record<string, unknown>;
+    assert.match(String(failBreakdown.affectedRoute), /0\.0\.19264/);
+    assert.match(String(failBreakdown.missingEvidence), /Model interpretation unavailable/);
+    assert.equal(failBreakdown.modelUnavailable, true);
     assert.match(String(failJson.modelValidationError ?? ''), /GROQ_RATE_LIMIT/);
     assert.equal(failJson.signerInvoked, false);
   });

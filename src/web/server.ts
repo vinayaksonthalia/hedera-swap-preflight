@@ -173,6 +173,54 @@ export const VERIFIED_GATE4_EXECUTION_RECORD = {
   },
 } as const;
 
+const AFFECTED_ROUTE_LABEL =
+  'SaucerSwap V1 · Router 0.0.19264 · WHBAR -> SAUCE (Hedera Testnet 296)';
+
+function buildDecisionBreakdown(params: {
+  policyReasons: readonly string[];
+  privateOutcome: PrivateOutcome;
+  combinedOutcome: 'HOLD' | 'REVIEW' | 'ELIGIBLE_UNDER_POLICY';
+  modelValid: boolean;
+  noticedScope: string | null;
+}) {
+  let missingEvidence: string;
+  if (!params.modelValid && params.privateOutcome === 'ELIGIBLE_UNDER_POLICY') {
+    missingEvidence =
+      'Model interpretation unavailable (fail-closed to Hold). Retry check or verify SaucerSwap V1 Router 0.0.19264 (WHBAR -> SAUCE) clearance directly.';
+  } else if (params.policyReasons.includes('UNTRUSTED_SOURCE')) {
+    missingEvidence =
+      'Verification from an allowlisted status feed (pasted text cannot grant source trust or signing authority).';
+  } else if (params.policyReasons.includes('PARTIAL_CLEARANCE_HOLD')) {
+    missingEvidence =
+      'Explicit restoration notice for SaucerSwap V1 Router 0.0.19264 (WHBAR -> SAUCE) on Hedera Testnet from an allowlisted source.';
+  } else if (params.policyReasons.includes('ACTIVE_INCIDENT_HOLD')) {
+    missingEvidence =
+      'Newer trusted clearance notice resolving the active SaucerSwap V1 Testnet incident on router 0.0.19264.';
+  } else if (params.policyReasons.includes('EXPIRED_OCCURRENCE')) {
+    missingEvidence =
+      'Fresh evaluation window and current quote (the previous occurrence window expired).';
+  } else if (params.policyReasons.includes('CONFLICTING_EQUAL_REVISION')) {
+    missingEvidence =
+      'A higher-revision notice from an allowlisted source resolving the equal-revision contradiction.';
+  } else if (params.policyReasons.includes('STALE_NOTICE')) {
+    missingEvidence =
+      'A more recent notice within the freshness window from an allowlisted source.';
+  } else if (params.combinedOutcome === 'ELIGIBLE_UNDER_POLICY') {
+    missingEvidence =
+      'None — explicit V1 Testnet clearance verified; ready for operator/signer checks.';
+  } else {
+    missingEvidence =
+      'Explicit route-specific clearance for SaucerSwap V1 Router 0.0.19264 (WHBAR -> SAUCE) on Hedera Testnet from an allowlisted source.';
+  }
+
+  return {
+    affectedRoute: AFFECTED_ROUTE_LABEL,
+    noticedScope: params.noticedScope,
+    missingEvidence,
+    modelUnavailable: !params.modelValid,
+  };
+}
+
 function combineOutcome(
   policyOutcome: PrivateOutcome,
   modelRecommendation: 'HOLD' | 'EXECUTE'
@@ -306,7 +354,16 @@ export function createWorkbenchServer(options?: {
               ],
               modelTransport: transport,
             });
-            sendJson(res, 200, untrustedRes);
+            sendJson(res, 200, {
+              ...untrustedRes,
+              decisionBreakdown: buildDecisionBreakdown({
+                policyReasons: untrustedRes.policyOutcome.reasons,
+                privateOutcome: untrustedRes.policyOutcome.privateOutcome,
+                combinedOutcome: untrustedRes.combinedOutcome,
+                modelValid: untrustedRes.modelValid,
+                noticedScope: null,
+              }),
+            });
             return;
           }
 
@@ -349,6 +406,16 @@ export function createWorkbenchServer(options?: {
               reasons: policy.reasonCodes,
             },
             combinedOutcome,
+            decisionBreakdown: buildDecisionBreakdown({
+              policyReasons: policy.reasonCodes,
+              privateOutcome: policy.privateOutcome,
+              combinedOutcome,
+              modelValid: modelRes.valid,
+              noticedScope:
+                modelRes.parsed?.affectedRoute ||
+                modelRes.parsed?.clearedScope ||
+                null,
+            }),
             signerInvoked: false,
             privateKeyLoaded: false,
             occurrenceDbOpened: false,
@@ -370,7 +437,16 @@ export function createWorkbenchServer(options?: {
           argv,
           modelTransport: transport,
         });
-        sendJson(res, 200, result);
+        sendJson(res, 200, {
+          ...result,
+          decisionBreakdown: buildDecisionBreakdown({
+            policyReasons: result.policyOutcome.reasons,
+            privateOutcome: result.policyOutcome.privateOutcome,
+            combinedOutcome: result.combinedOutcome,
+            modelValid: result.modelValid,
+            noticedScope: null,
+          }),
+        });
         return;
       }
 
