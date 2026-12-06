@@ -1,6 +1,8 @@
 # Hedera Swap Preflight
 
-[Watch the 3-minute demo on YouTube](https://youtu.be/YFCBDp_VmJg)
+[Open the live workbench](https://hedera-swap-preflight.onrender.com/workbench) · [Watch the 3-minute demo on YouTube](https://youtu.be/YFCBDp_VmJg)
+
+In the live workbench, choose **Supervised run → Verify supervised run**. No wallet or API key is required. The first visit after inactivity may take about a minute.
 
 A fail-closed, model-gated DeFi execution agent and preflight verifier for **SaucerSwap V1 (`0.0.19264`)** `0.1 HBAR -> SAUCE` swaps on **Hedera Testnet (Chain ID `296`)**.
 
