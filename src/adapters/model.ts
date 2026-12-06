@@ -27,6 +27,7 @@ export interface ModelEvaluationResult {
   rawOutput: string | null;
   parsed: ModelAdvisoryOutput | null;
   latencyMs: number;
+  retryAfterMs?: number;
 }
 
 export interface ModelTransport {
@@ -47,12 +48,29 @@ export type GroqErrorCode =
 
 export class GroqTransportError extends Error {
   readonly code: GroqErrorCode;
+  readonly retryAfterMs?: number;
 
-  constructor(code: GroqErrorCode, message: string) {
+  constructor(code: GroqErrorCode, message: string, retryAfterMs?: number) {
     super(`${code}: ${message}`);
     this.name = 'GroqTransportError';
     this.code = code;
+    if (retryAfterMs !== undefined) {
+      this.retryAfterMs = retryAfterMs;
+    }
   }
+}
+
+function parseRetryAfterMs(headerValue: string | null): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    return Math.max(0, Math.ceil(Number(trimmed) * 1000));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, dateMs - Date.now());
+  }
+  return undefined;
 }
 
 function loadGroqApiKeyFromEnv(
@@ -172,9 +190,13 @@ export class GroqModelTransport implements ModelTransport {
       });
 
       if (response.status === 429) {
+        const retryAfterMs = parseRetryAfterMs(
+          response.headers?.get('retry-after') ?? null
+        );
         throw new GroqTransportError(
           'GROQ_RATE_LIMIT',
-          'Groq API rate limit exceeded (HTTP 429)'
+          'Groq API rate limit exceeded (HTTP 429)',
+          retryAfterMs
         );
       }
 
@@ -468,6 +490,9 @@ export async function evaluateWithModelAdapter(
       rawOutput: null,
       parsed: null,
       latencyMs,
+      ...(err instanceof GroqTransportError && err.retryAfterMs !== undefined
+        ? { retryAfterMs: err.retryAfterMs }
+        : {}),
     };
   }
 

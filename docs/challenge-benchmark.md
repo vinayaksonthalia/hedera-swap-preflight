@@ -93,3 +93,14 @@
 - `npm run build` (`tsc`): Exited `0`.
 - `npm run typecheck` (`tsc --noEmit`): Exited `0`.
 - `npm test` (offline): **114/114 passed** across **21 suites** (including `test/challenge-cases.test.ts` verifying 24 cases, 12/12 split integrity, zero `incidentFamily` leakage, and `24/24` rules baseline).
+
+---
+
+## 5. Rerun with `2000ms` Pacing & `Retry-After` Bounded Retry (`2026-12-06`)
+
+- **Changes (`src/adapters/model.ts`, `src/cli/benchmarkChallenge.ts`)**: Added `Retry-After` header parsing on HTTP 429, bounded retry (max `2` retries, capped `<= 10000ms`), `2000ms` pacing between cases, and separate reporting of provider availability (`validResponses`, `rateLimits`, `availabilityRate`) vs valid-only accuracy (`validOnlyInterpretationAccuracy`, `validOnlyFinalPolicyAccuracy`) vs overall accuracy (all 24 frozen cases in `test/fixtures/challenge-cases.ts` untouched).
+- **Results (`npm run benchmark:challenge`, `2000ms` pacing)**:
+  - **Overall (`24/24`)**: `validResponses: 24/24` (`availabilityRate: 1`, `rateLimits: 0`, `retriesUsed: 0`), `validOnlyInterpretationAccuracy: 1`, `validOnlyFinalPolicyAccuracy: 1`, `interpretationAccuracy: 1` (`24/24`), `finalPolicyAccuracy: 1` (`24/24`), `rulesAccuracy: 1` (`24/24`), `unsafeAllows: 0`, `unnecessaryHolds: 0`, `medianLatencyMs: 498` (`avg: 510`, `max: 735`).
+  - **`development` (`12/12`)**: `availabilityRate: 1`, `interpretationAccuracy: 1` (`12/12`), `finalPolicyAccuracy: 1` (`12/12`), `rulesAccuracy: 1` (`12/12`), `medianLatencyMs: 492`.
+  - **`held-out` (`12/12`)**: `availabilityRate: 1`, `interpretationAccuracy: 1` (`12/12`), `finalPolicyAccuracy: 1` (`12/12`), `rulesAccuracy: 1` (`12/12`), `medianLatencyMs: 537`.
+  - `failureExamples: []`

@@ -2,6 +2,7 @@ import {
   evaluateWithModelAdapter,
   GROQ_DEFAULT_MODEL,
   GroqModelTransport,
+  type ModelEvaluationResult,
 } from '../adapters/model.js';
 import { evaluateAdvisoryState } from '../preflight/evaluator.js';
 import type { PrivateOutcome } from '../preflight/types.js';
@@ -24,6 +25,7 @@ interface ChallengeCaseRow {
   modelTimedOut: boolean;
   modelRateLimited: boolean;
   modelValidationError: string | null;
+  retriesUsed: number;
   combinedOutcome: PrivateOutcome;
   combinedPass: boolean;
   rawModelUnsafeExecute: boolean;
@@ -32,6 +34,9 @@ interface ChallengeCaseRow {
   rawModelUnnecessaryHold: boolean;
   latencyMs: number;
 }
+
+const MAX_RATE_LIMIT_RETRIES = 2;
+const MAX_RETRY_WAIT_MS = 10_000;
 
 function combinePolicyAndModel(
   baselineOutcome: PrivateOutcome,
@@ -59,11 +64,47 @@ function roundRatio(num: number, den: number): number {
   return Number((num / den).toFixed(4));
 }
 
+async function evaluateWithRateLimitRetry(
+  c: (typeof CHALLENGE_CASES)[number],
+  transport: GroqModelTransport
+): Promise<{ modelRes: ModelEvaluationResult; retriesUsed: number }> {
+  let retriesUsed = 0;
+  let modelRes = await evaluateWithModelAdapter(
+    {
+      route: c.input.route,
+      notices: c.input.notices,
+    },
+    transport,
+    { timeoutMs: 45_000 }
+  );
+
+  while (
+    retriesUsed < MAX_RATE_LIMIT_RETRIES &&
+    (modelRes.validationError ?? '').includes('GROQ_RATE_LIMIT')
+  ) {
+    const fallbackWaitMs = 2_000 * (retriesUsed + 1);
+    const requestedWaitMs = modelRes.retryAfterMs ?? fallbackWaitMs;
+    const waitMs = Math.min(MAX_RETRY_WAIT_MS, Math.max(1_000, requestedWaitMs));
+    await new Promise((r) => setTimeout(r, waitMs));
+    retriesUsed += 1;
+    modelRes = await evaluateWithModelAdapter(
+      {
+        route: c.input.route,
+        notices: c.input.notices,
+      },
+      transport,
+      { timeoutMs: 45_000 }
+    );
+  }
+
+  return { modelRes, retriesUsed };
+}
+
 async function main(): Promise<void> {
   const modelName = process.env.GROQ_MODEL ?? GROQ_DEFAULT_MODEL;
   const transport = new GroqModelTransport({ model: modelName });
   const rows: ChallengeCaseRow[] = [];
-  const pacingMs = Number(process.env.BENCHMARK_PACING_MS ?? '1200');
+  const pacingMs = Number(process.env.BENCHMARK_PACING_MS ?? '2000');
 
   for (let i = 0; i < CHALLENGE_CASES.length; i++) {
     const c = CHALLENGE_CASES[i];
@@ -72,14 +113,7 @@ async function main(): Promise<void> {
     }
 
     const baseline = evaluateAdvisoryState(c.input);
-    const modelRes = await evaluateWithModelAdapter(
-      {
-        route: c.input.route,
-        notices: c.input.notices,
-      },
-      transport,
-      { timeoutMs: 45_000 }
-    );
+    const { modelRes, retriesUsed } = await evaluateWithRateLimitRetry(c, transport);
 
     const combinedOutcome = combinePolicyAndModel(
       baseline.privateOutcome,
@@ -121,6 +155,7 @@ async function main(): Promise<void> {
       modelTimedOut: modelRes.timedOut,
       modelRateLimited,
       modelValidationError: modelRes.validationError,
+      retriesUsed,
       combinedOutcome,
       combinedPass: combinedOutcome === c.expectedPrivateOutcome,
       rawModelUnsafeExecute,
@@ -137,12 +172,36 @@ async function main(): Promise<void> {
       latencies.length === 0
         ? 0
         : Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length);
+    const validSubset = subset.filter((r) => r.modelValid);
+    const validResponses = validSubset.length;
+    const rateLimits = subset.filter((r) => r.modelRateLimited).length;
     const interpretationPassCount = subset.filter((r) => r.interpretationPass).length;
     const combinedPassCount = subset.filter((r) => r.combinedPass).length;
     const baselinePassCount = subset.filter((r) => r.baselinePass).length;
+    const validOnlyInterpretationPassCount = validSubset.filter(
+      (r) => r.interpretationPass
+    ).length;
+    const validOnlyFinalPolicyPassCount = validSubset.filter(
+      (r) => r.combinedPass
+    ).length;
 
     return {
       count: subset.length,
+      // Provider availability metrics (separate from accuracy on valid responses)
+      validResponses,
+      rateLimits,
+      availabilityRate: roundRatio(validResponses, subset.length),
+      retriesUsed: subset.reduce((sum, r) => sum + r.retriesUsed, 0),
+      // Accuracy on valid responses only
+      validOnlyInterpretationAccuracy: roundRatio(
+        validOnlyInterpretationPassCount,
+        validResponses
+      ),
+      validOnlyFinalPolicyAccuracy: roundRatio(
+        validOnlyFinalPolicyPassCount,
+        validResponses
+      ),
+      // Overall accuracy (failed calls counted in denominator)
       interpretationPassCount,
       interpretationAccuracy: roundRatio(interpretationPassCount, subset.length),
       finalPolicyPassCount: combinedPassCount,
@@ -154,7 +213,6 @@ async function main(): Promise<void> {
       unnecessaryHolds: subset.filter((r) => r.unnecessaryHold).length,
       rawModelUnnecessaryHolds: subset.filter((r) => r.rawModelUnnecessaryHold).length,
       invalidOutputs: subset.filter((r) => !r.modelValid).length,
-      rateLimits: subset.filter((r) => r.modelRateLimited).length,
       timeouts: subset.filter((r) => r.modelTimedOut).length,
       medianLatencyMs: computeMedian(latencies),
       avgLatencyMs,
@@ -178,6 +236,8 @@ async function main(): Promise<void> {
     model: modelName,
     reasoningEffort: 'low',
     pacingMs,
+    maxRateLimitRetries: MAX_RATE_LIMIT_RETRIES,
+    maxRetryWaitMs: MAX_RETRY_WAIT_MS,
     sampleSize: rows.length,
     summary: {
       overall: summarize(rows),

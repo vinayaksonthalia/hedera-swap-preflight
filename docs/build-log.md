@@ -506,3 +506,7 @@
 - `npm run build` (`tsc`): Exited `0`.
 - `npm run typecheck` (`tsc --noEmit`): Exited `0`.
 - `npm test` (offline): **114/114 passed** across **21 suites** (0 failed, 0 skipped).
+
+### Challenge Benchmark Rerun (`2000ms` Pacing + `Retry-After` Bounded Retry)
+- Updated `src/adapters/model.ts` (`Retry-After` parsing) and `src/cli/benchmarkChallenge.ts` (`2000ms` pacing, max `2` retries `<= 10000ms`, separate `availabilityRate` vs `validOnlyInterpretationAccuracy` / `validOnlyFinalPolicyAccuracy`).
+- `npm run benchmark:challenge` (`24` cases untouched): `availabilityRate: 1` (`24/24` valid, `0` HTTP 429s, `0` retries used), `interpretationAccuracy: 1` (`12/12` dev, `12/12` held-out), `finalPolicyAccuracy: 1` (`12/12` dev, `12/12` held-out), `rulesAccuracy: 1` (`24/24`), `unsafeAllows: 0`, `unnecessaryHolds: 0`, `medianLatencyMs: 498`.

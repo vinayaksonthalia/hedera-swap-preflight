@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { QuoteResult, SimulationResult } from '../adapters/hedera.js';
+import type { HederaStatusFetchResult } from '../adapters/hederaStatus.js';
 import {
   evaluateWithModelAdapter,
   GROQ_DEFAULT_MODEL,
@@ -24,6 +26,13 @@ import {
 } from '../preflight/constants.js';
 import { evaluateAdvisoryState } from '../preflight/evaluator.js';
 import type { AdvisoryNotice, PrivateOutcome } from '../preflight/types.js';
+import {
+  evaluateWorkbenchIntentUpdate,
+  getWorkbenchIntentView,
+  startWorkbenchDemoIntent,
+  WORKBENCH_INTENT_DB_PATH,
+  type WorkbenchUpdateKind,
+} from './workbenchIntent.js';
 
 export type WorkbenchExampleLabel =
   | 'DEMO_ADAPTED_REPLAY'
@@ -261,10 +270,19 @@ function resolveHtmlPath(filename: string): string {
 
 export function createWorkbenchServer(options?: {
   modelTransport?: ModelTransport;
+  workbenchDbPath?: string;
+  quoteFetcher?: () => Promise<QuoteResult>;
+  simulator?: (params: {
+    minOut: bigint;
+    deadlineUnix: bigint;
+  }) => Promise<SimulationResult>;
+  statusFetcher?: () => Promise<HederaStatusFetchResult>;
+  nowFn?: () => number;
 }): http.Server {
   const landingHtmlPath = resolveHtmlPath('landing.html');
   const workbenchHtmlPath = resolveHtmlPath('index.html');
   const sharedCssPath = resolveHtmlPath('shared.css');
+  const workbenchDbPath = options?.workbenchDbPath ?? WORKBENCH_INTENT_DB_PATH;
 
   return http.createServer(async (req, res) => {
     const method = req.method ?? 'GET';
@@ -447,6 +465,55 @@ export function createWorkbenchServer(options?: {
             noticedScope: null,
           }),
         });
+        return;
+      }
+
+      if (method === 'GET' && urlPath === '/api/workbench-intent') {
+        sendJson(res, 200, getWorkbenchIntentView(workbenchDbPath));
+        return;
+      }
+
+      if (method === 'POST' && urlPath === '/api/workbench-intent/start') {
+        const nowMs = options?.nowFn ? options.nowFn() : Date.now();
+        sendJson(res, 200, startWorkbenchDemoIntent(workbenchDbPath, nowMs));
+        return;
+      }
+
+      if (method === 'POST' && urlPath === '/api/workbench-intent/evaluate') {
+        const body = await readJsonBody(req);
+        const kind = body.kind;
+        if (
+          kind !== 'empty' &&
+          kind !== 'pasted' &&
+          kind !== 'network' &&
+          kind !== 'operator_replay'
+        ) {
+          sendJson(res, 400, {
+            error:
+              'Invalid kind; expected "empty" | "pasted" | "network" | "operator_replay"',
+          });
+          return;
+        }
+        const nowMs =
+          typeof body.nowMs === 'number'
+            ? body.nowMs
+            : options?.nowFn
+              ? options.nowFn()
+              : Date.now();
+        const view = await evaluateWorkbenchIntentUpdate({
+          dbPath: workbenchDbPath,
+          kind: kind as WorkbenchUpdateKind,
+          text: typeof body.text === 'string' ? body.text : undefined,
+          title: typeof body.title === 'string' ? body.title : undefined,
+          ttlMs: typeof body.ttlMs === 'number' ? body.ttlMs : undefined,
+          nowMs,
+          simulateFailure: body.simulateFailure === true,
+          modelTransport: options?.modelTransport,
+          quoteFetcher: options?.quoteFetcher,
+          simulator: options?.simulator,
+          statusFetcher: options?.statusFetcher,
+        });
+        sendJson(res, 200, view);
         return;
       }
 
