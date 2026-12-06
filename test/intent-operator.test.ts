@@ -349,4 +349,83 @@ describe('Operator-Assisted Intent Resume CLI (offline)', () => {
     assert.equal(expiredRes.signingCalls, 0);
     assert.equal(expiredRes.broadcastCalls, 0);
   });
+
+  it('aborts before signing with 0 sign/broadcast calls when simulation advances clock past intent expiry', async () => {
+    let currentClockMs = BASE_NOW_MS;
+    const advancingClock = () => currentClockMs;
+
+    await runIntentOperatorCli({
+      argv: ['hold-init'],
+      dbPath,
+      clock: advancingClock,
+    });
+
+    currentClockMs = BASE_NOW_MS + 1000;
+    await runIntentOperatorCli({
+      argv: [
+        'record-clearance',
+        '--operator',
+        'vinayak',
+        '--provenance',
+        'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+        '--source',
+        'https://t.me/SaucerStatus/33',
+        '--text',
+        'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+        '--incident-id',
+        'DEMO-INC-V1-001',
+        '--revision',
+        '3',
+        '--ttl-ms',
+        '7200000',
+      ],
+      dbPath,
+      clock: advancingClock,
+    });
+
+    // Advance clock to BASE_NOW_MS + 2000 for reevaluate start, then during simulation advance past expiryMs (BASE_NOW_MS + 3_600_000)
+    currentClockMs = BASE_NOW_MS + 2000;
+    const quoteAtStart = makeMockQuote(BASE_NOW_MS + 2000);
+
+    let signCalls = 0;
+    let broadcastCalls = 0;
+    const res = await runIntentOperatorCli({
+      argv: ['reevaluate'],
+      dbPath,
+      clock: advancingClock,
+      modelTransport: validModelTransport,
+      quoteFetcher: async () => quoteAtStart,
+      simulator: async () => {
+        // Simulation takes long enough that intent expires before pre-sign check
+        currentClockMs = BASE_NOW_MS + 3_600_005;
+        return okSimulation;
+      },
+      signer: {
+        async signSwap() {
+          signCalls += 1;
+          return {
+            txHash:
+              '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+            nonce: 1,
+          };
+        },
+      },
+      submitter: {
+        async broadcast() {
+          broadcastCalls += 1;
+          return { status: 'CONFIRMED', sauceDeltaUnits: '5554399' };
+        },
+        async reconcile() {
+          return { status: 'CONFIRMED', sauceDeltaUnits: '5554399' };
+        },
+      },
+    });
+
+    assert.equal(res.status, 'EXPIRED_BLOCKED');
+    assert.equal(res.state, 'EXPIRED');
+    assert.equal(signCalls, 0);
+    assert.equal(broadcastCalls, 0);
+    assert.equal(res.signingCalls, 0);
+    assert.equal(res.broadcastCalls, 0);
+  });
 });

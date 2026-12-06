@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
   createHederaTestnetClient,
+  fetchMirrorAccountStatus,
   fetchVerifiedQuote,
   simulateSwapReadOnly,
   type QuoteResult,
@@ -75,6 +76,10 @@ export interface IntentOperatorArgs {
   dbPath: string;
   intentId: string;
   reset: boolean;
+  preview: boolean;
+  liveTestnet: boolean;
+  confirmSupervisedExecution: boolean;
+  feeCeilingHbar: string;
   operator?: string;
   source?: string;
   text?: string;
@@ -96,6 +101,7 @@ export interface RunIntentOperatorOptions {
     deadlineUnix: bigint;
   }) => Promise<SimulationResult>;
   nowMs?: number;
+  clock?: () => number;
   signer?: SwapSigner;
   submitter?: SwapSubmitter;
 }
@@ -127,6 +133,10 @@ export function parseIntentOperatorArgs(argv: string[]): IntentOperatorArgs {
     dbPath: OPERATOR_INTENT_DB_PATH,
     intentId: DEFAULT_OPERATOR_INTENT_ID,
     reset: false,
+    preview: false,
+    liveTestnet: false,
+    confirmSupervisedExecution: false,
+    feeCeilingHbar: '2.5',
     incidentId: 'DEMO-INC-V1-001',
     revision: 3,
     ttlMs: 300_000,
@@ -141,6 +151,14 @@ export function parseIntentOperatorArgs(argv: string[]): IntentOperatorArgs {
       args.intentId = argv[++i];
     } else if (a === '--reset') {
       args.reset = true;
+    } else if (a === '--preview') {
+      args.preview = true;
+    } else if (a === '--live-testnet') {
+      args.liveTestnet = true;
+    } else if (a === '--confirm-supervised-execution') {
+      args.confirmSupervisedExecution = true;
+    } else if (a === '--fee-ceiling-hbar' && argv[i + 1]) {
+      args.feeCeilingHbar = argv[++i];
     } else if (a === '--operator' && argv[i + 1]) {
       args.operator = argv[++i];
     } else if (a === '--source' && argv[i + 1]) {
@@ -179,7 +197,16 @@ export async function runIntentOperatorCli(
 ): Promise<Record<string, unknown>> {
   const args = parseIntentOperatorArgs(options.argv ?? process.argv.slice(2));
   const dbPath = options.dbPath ?? args.dbPath;
-  const nowMs = options.nowMs ?? Date.now();
+  const clock =
+    options.clock ??
+    (options.nowMs !== undefined ? () => options.nowMs! : Date.now);
+  const nowMs = options.nowMs ?? clock();
+
+  if (args.liveTestnet && !args.confirmSupervisedExecution) {
+    throw new Error(
+      'Refusing --live-testnet without explicit --confirm-supervised-execution flag.'
+    );
+  }
 
   if (args.reset) {
     for (const suffix of ['', '-wal', '-shm']) {
@@ -226,6 +253,7 @@ export async function runIntentOperatorCli(
         'hedera-status-feed',
         'operator-reviewed',
       ],
+      clock,
     });
 
     const fallbackQuote = {
@@ -548,7 +576,11 @@ export async function runIntentOperatorCli(
     try {
       liveQuote = options.quoteFetcher
         ? await options.quoteFetcher()
-        : await fetchVerifiedQuote(client!, conversion.tinybarsQuoteUnits);
+        : await fetchVerifiedQuote(
+            client!,
+            conversion.tinybarsQuoteUnits,
+            clock
+          );
     } catch (err) {
       const held = store.transitionAndAppendTimeline({
         intentId: args.intentId,
@@ -639,26 +671,127 @@ export async function runIntentOperatorCli(
       };
     }
 
-    // 3. All live checks passed -> delegate to IntentLifecycleRunner for atomic MOCK_SETTLEMENT
-    const res = await runner.reevaluateWithOperatorClearance(args.intentId, {
-      quote: {
-        expectedOutUnits: liveQuote.expectedSauceOut.toString(),
-        minOutUnits: minOut.toString(),
-        quotedAtMs: liveQuote.quotedAtMs,
-        estimatedFeeHbar: sim.estimatedFeeHbar ?? '0.30',
-      },
-      modelDecision: {
-        recommendation: modelRes.recommendation,
-      },
-      provenanceLabel: op.label,
-      stepLabel: 'REEVALUATE_OPERATOR_CLEARANCE',
-      nowMs: Math.max(nowMs, liveQuote.quotedAtMs),
-    });
+    // 3. If --preview, return read-only SUPERVISED_TESTNET_PREVIEW with 0 sign/broadcast calls
+    const effectiveFeeCeilingHbar = args.liveTestnet
+      ? args.feeCeilingHbar
+      : existingIntent.feeLimitHbar;
+
+    if (args.preview) {
+      return {
+        command: 'reevaluate',
+        mode: 'SUPERVISED_TESTNET_PREVIEW',
+        sqliteDbPath: dbPath,
+        intentId: args.intentId,
+        provenance: op.label,
+        groq: {
+          model: modelName,
+          valid: modelRes.valid,
+          recommendation: modelRes.recommendation,
+          citations: modelRes.parsed?.supportingText ?? [],
+          latencyMs: modelRes.latencyMs,
+        },
+        quote: {
+          chainId: liveQuote.chainId,
+          router: SAUCERSWAP_V1_ROUTER.accountId,
+          inputHbar: FIXED_SMOKE_INPUT_HBAR,
+          expectedSauceOut: `${formatUnits(liveQuote.expectedSauceOut, SAUCE_TOKEN.decimals)} SAUCE`,
+          expectedOutUnits: liveQuote.expectedSauceOut.toString(),
+          quotedAtMs: liveQuote.quotedAtMs,
+        },
+        minOut: `${formatUnits(minOut, SAUCE_TOKEN.decimals)} SAUCE (${minOut.toString()} units)`,
+        estimatedFeeHbar: sim.estimatedFeeHbar,
+        feeCeilingHbar: effectiveFeeCeilingHbar,
+        simulationSucceeded: sim.succeeded,
+        estimatedGas: sim.estimatedGas,
+        expiryIso: new Date(existingIntent.expiryMs).toISOString(),
+        provenanceSummary,
+        signingCalls: 0,
+        broadcastCalls: 0,
+      };
+    }
+
+    // 4. Execution path: MOCK_SETTLEMENT (default) or gated --live-testnet
+    let activeRunner = runner;
+    let settlementMode: 'MOCK_SETTLEMENT' | 'LIVE_HEDERA_TESTNET' =
+      'MOCK_SETTLEMENT';
+
+    if (args.liveTestnet) {
+      const { LiveHederaSwapSigner, LiveHederaSwapSubmitter } = await import(
+        '../testnet/liveAdapter.js'
+      );
+      const liveClient = client ?? createHederaTestnetClient();
+      const beforeStatus = await fetchMirrorAccountStatus(OPERATOR_RECIPIENT_ID);
+      const beforeSauceUnits = BigInt(beforeStatus.sauceBalanceUnits ?? '0');
+      const gasLimit = (BigInt(sim.estimatedGas!) * 110n) / 100n;
+      const gasPriceWei = BigInt(sim.gasPriceWei!);
+      const feeCeilingWei = parseDecimalToUnits(args.feeCeilingHbar, 18);
+
+      const liveSigner = new LiveHederaSwapSigner({
+        client: liveClient,
+        expectedRecipientEvm: OPERATOR_RECIPIENT_EVM,
+        gasLimit,
+        gasPriceWei,
+        feeCeilingWei,
+      });
+      const liveSubmitter = new LiveHederaSwapSubmitter({
+        client: liveClient,
+        accountId: OPERATOR_RECIPIENT_ID,
+        beforeSauceUnits,
+        minOutUnits: minOut,
+      });
+
+      activeRunner = new IntentLifecycleRunner(
+        store,
+        {
+          async signSwap(p) {
+            signingCalls += 1;
+            return liveSigner.signSwap(p);
+          },
+        },
+        {
+          async broadcast(p) {
+            broadcastCalls += 1;
+            return liveSubmitter.broadcast(p);
+          },
+          async reconcile(txHash, expectedBefore) {
+            return liveSubmitter.reconcile(txHash, expectedBefore);
+          },
+        },
+        {
+          trustedSources: [
+            'demo-replay-saucerswap-feed',
+            'hedera-status-feed',
+            'operator-reviewed',
+          ],
+          clock,
+        }
+      );
+      settlementMode = 'LIVE_HEDERA_TESTNET';
+    }
+
+    const res = await activeRunner.reevaluateWithOperatorClearance(
+      args.intentId,
+      {
+        quote: {
+          expectedOutUnits: liveQuote.expectedSauceOut.toString(),
+          minOutUnits: minOut.toString(),
+          quotedAtMs: liveQuote.quotedAtMs,
+          estimatedFeeHbar: sim.estimatedFeeHbar ?? '0.30',
+        },
+        modelDecision: {
+          recommendation: modelRes.recommendation,
+        },
+        provenanceLabel: op.label,
+        stepLabel: 'REEVALUATE_OPERATOR_CLEARANCE',
+        clock,
+        ...(options.clock ? {} : { nowMs: Math.max(nowMs, liveQuote.quotedAtMs) }),
+      }
+    );
 
     return {
       command: 'reevaluate',
       sqliteDbPath: dbPath,
-      settlementMode: 'MOCK_SETTLEMENT',
+      settlementMode,
       intentId: args.intentId,
       status: res.status,
       state: res.intent.state,

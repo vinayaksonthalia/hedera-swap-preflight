@@ -435,3 +435,27 @@
 - `npm run build` (`tsc`): Exited `0`.
 - `npm run typecheck` (`tsc --noEmit`): Exited `0`.
 - `npm test` (offline): **86/86 passed** across **18 suites** (0 failed, 0 skipped).
+
+---
+
+## 2026-12-06 — Pre-Sign Clock Rechecks, Supervised Path Wiring & Read-Only Supervised Preview
+
+### Changes (`src/testnet/intentStore.ts`, `src/cli/intentOperator.ts`, `test/intent-operator.test.ts`)
+- **Pre-Sign Clock Rechecks (`src/testnet/intentStore.ts`)**:
+  - Added `clock?: () => number` to `IntentLifecycleRunner` constructor, `ProcessAdvisoryUpdateParams`, and `reevaluateWithOperatorClearance`.
+  - Immediately before calling `signer.signSwap(...)` (after `tryClaimExecution`), evaluates `preSignNowMs = injectedClock()` and rechecks `INTENT_EXPIRED_PRE_SIGN`, `QUOTE_STALE_PRE_SIGN`, `CLEARANCE_EXPIRED_PRE_SIGN`, `OPERATOR_CLEARANCE_EXPIRED_PRE_SIGN`, `ROUTE_MISMATCH_PRE_SIGN`, and `FEE_CEILING_EXCEEDED_PRE_SIGN`. On any failure, releases the `CLAIMED` lock back to `HELD`/`EXPIRED` with `0` signing or broadcast calls.
+- **Supervised Path Wiring (`src/cli/intentOperator.ts`)**:
+  - Added `reevaluate --preview` (`SUPERVISED_TESTNET_PREVIEW`, read-only) and gated `--live-testnet --confirm-supervised-execution --fee-ceiling-hbar 2.5` using `LiveHederaSwapSigner` + `LiveHederaSwapSubmitter` (`src/testnet/liveAdapter.ts`), refusing without `--confirm-supervised-execution`.
+- **Regression Test (`test/intent-operator.test.ts`, 4/4 passing)**:
+  - Added `aborts before signing with 0 sign/broadcast calls when simulation advances clock past intent expiry`.
+
+### Read-Only Supervised Preview (`.intent-supervised.sqlite`, `intent-v1-hbar-sauce-supervised-01`)
+- `mode`: `"SUPERVISED_TESTNET_PREVIEW"`, `provenance`: `"OPERATOR_REVIEWED_ADAPTED_REPLAY"`, `signingCalls: 0`, `broadcastCalls: 0`
+- `groq`: `{ model: "openai/gpt-oss-20b", valid: true, recommendation: "EXECUTE", latencyMs: 551 }`
+- `quote`: `{ chainId: 296, router: "0.0.19264", inputHbar: "0.1", expectedSauceOut: "5.517511 SAUCE", expectedOutUnits: "5517511" }`
+- `minOut`: `"5.462335 SAUCE (5462335 units)"`, `estimatedFeeHbar`: `"0.276911210000000000"`, `feeCeilingHbar`: `"2.5"`, `simulationSucceeded`: `true`, `estimatedGas`: `"154699"`, `expiryIso`: `"2026-12-06T06:04:05.088Z"`
+
+### Checks
+- `npm run build` (`tsc`): Exited `0`.
+- `npm run typecheck` (`tsc --noEmit`): Exited `0`.
+- `npm test` (offline): **87/87 passed** across **18 suites** (0 failed, 0 skipped).

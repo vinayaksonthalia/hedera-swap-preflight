@@ -695,6 +695,7 @@ export interface ProcessAdvisoryUpdateParams {
   staleAfterSeconds?: number;
   maxQuoteAgeMs?: number;
   clearanceTtlMs?: number;
+  clock?: () => number;
   nowMs?: number;
 }
 
@@ -731,6 +732,7 @@ export class IntentLifecycleRunner {
   private readonly staleAfterSeconds: number;
   private readonly maxQuoteAgeMs: number;
   private readonly clearanceTtlMs: number;
+  private readonly clock?: () => number;
 
   constructor(
     private readonly store: IntentStore,
@@ -741,6 +743,7 @@ export class IntentLifecycleRunner {
       staleAfterSeconds?: number;
       maxQuoteAgeMs?: number;
       clearanceTtlMs?: number;
+      clock?: () => number;
     }
   ) {
     this.trustedSources = options?.trustedSources ?? [
@@ -749,6 +752,7 @@ export class IntentLifecycleRunner {
     this.staleAfterSeconds = options?.staleAfterSeconds ?? 3600;
     this.maxQuoteAgeMs = options?.maxQuoteAgeMs ?? 30_000;
     this.clearanceTtlMs = options?.clearanceTtlMs ?? 300_000;
+    this.clock = options?.clock;
   }
 
   createIntent(params: {
@@ -783,7 +787,8 @@ export class IntentLifecycleRunner {
     intentId: string,
     params: ProcessAdvisoryUpdateParams
   ): Promise<IntentStepResult> {
-    const nowMs = params.nowMs ?? Date.now();
+    const injectedClock = params.clock ?? this.clock;
+    const nowMs = params.nowMs ?? (injectedClock ?? Date.now)();
     const intent = this.store.getIntent(intentId);
     if (!intent) {
       throw new Error(`Intent not found: ${intentId}`);
@@ -1207,6 +1212,96 @@ export class IntentLifecycleRunner {
       };
     }
 
+    // Immediately before calling signer.signSwap, re-read clock and recheck all gates.
+    const preSignNowMs = injectedClock
+      ? injectedClock()
+      : params.nowMs !== undefined
+        ? params.nowMs
+        : Date.now();
+
+    const failPreSign = (
+      state: 'HELD' | 'EXPIRED',
+      reason: string,
+      stepLabel: string,
+      opts?: { clearAdvisory?: boolean }
+    ): IntentStepResult => {
+      this.store.releaseClaimToIdle(intentId, preSignNowMs);
+      const updated = this.store.transitionAndAppendTimeline({
+        intentId,
+        state,
+        activeIncidentId: state === 'EXPIRED' ? intent.activeIncidentId : activeIncidentId,
+        lastRevision: maxRevision,
+        incidentRevisions: nextIncidentRevisions,
+        advisoryCleared: opts?.clearAdvisory ? false : advisoryCleared,
+        clearanceEvidence: opts?.clearAdvisory ? null : clearanceEvidence,
+        clearanceExpiresAtMs: opts?.clearAdvisory ? null : clearanceExpiresAtMs,
+        reasons: [reason],
+        stepLabel,
+        provenanceLabel: params.provenanceLabel,
+        settlementMode: 'MOCK_SETTLEMENT',
+        signingCalls: 0,
+        broadcastCalls: 0,
+        nowMs: preSignNowMs,
+      });
+      return {
+        status: state === 'EXPIRED' ? 'EXPIRED_BLOCKED' : 'HELD',
+        intent: updated,
+        signingCalls: 0,
+        broadcastCalls: 0,
+        timeline: this.store.getTimeline(intentId),
+      };
+    };
+
+    if (preSignNowMs >= intent.expiryMs) {
+      return failPreSign('EXPIRED', 'INTENT_EXPIRED_PRE_SIGN', 'EXPIRED_BLOCKED');
+    }
+
+    if (
+      params.quote.quotedAtMs > preSignNowMs ||
+      preSignNowMs - params.quote.quotedAtMs > maxQuoteAgeMs
+    ) {
+      return failPreSign('HELD', 'QUOTE_STALE_PRE_SIGN', 'STALE_QUOTE_BLOCKED');
+    }
+
+    if (clearanceExpiresAtMs !== null && preSignNowMs >= clearanceExpiresAtMs) {
+      return failPreSign(
+        'HELD',
+        'CLEARANCE_EXPIRED_PRE_SIGN',
+        'CLEARANCE_EXPIRED_HOLD',
+        { clearAdvisory: true }
+      );
+    }
+
+    if (
+      intent.operatorClearance !== null &&
+      preSignNowMs >= intent.operatorClearance.expiresAtMs
+    ) {
+      return failPreSign(
+        'HELD',
+        'OPERATOR_CLEARANCE_EXPIRED_PRE_SIGN',
+        'OPERATOR_CLEARANCE_EXPIRED',
+        { clearAdvisory: true }
+      );
+    }
+
+    try {
+      validatePinnedRoute({
+        chainId: intent.route.chainId,
+        routerAddress: intent.route.routerAddress,
+        path: [intent.route.inputToken, intent.route.outputToken],
+      });
+    } catch {
+      return failPreSign('HELD', 'ROUTE_MISMATCH_PRE_SIGN', 'ROUTE_CHECK_BLOCKED');
+    }
+
+    if (estimatedFeeWei > feeLimitWei) {
+      return failPreSign(
+        'HELD',
+        'FEE_CEILING_EXCEEDED_PRE_SIGN',
+        'FEE_CEILING_BLOCKED'
+      );
+    }
+
     const amountWeibars = convertHbarAmount(
       intent.amountHbar
     ).weibarsTxValue.toString();
@@ -1491,10 +1586,11 @@ export class IntentLifecycleRunner {
       provenanceLabel?: string;
       stepLabel?: string;
       maxQuoteAgeMs?: number;
+      clock?: () => number;
       nowMs?: number;
     }
   ): Promise<IntentStepResult> {
-    const nowMs = params.nowMs ?? Date.now();
+    const nowMs = params.nowMs ?? (params.clock ?? this.clock ?? Date.now)();
     const intent = this.store.getIntent(intentId);
     if (!intent) {
       throw new Error(`Intent not found: ${intentId}`);
@@ -1634,7 +1730,8 @@ export class IntentLifecycleRunner {
       trustedSources: ['operator-reviewed', ...this.trustedSources],
       maxQuoteAgeMs: params.maxQuoteAgeMs,
       clearanceTtlMs: Math.max(1, op.expiresAtMs - nowMs),
-      nowMs,
+      clock: params.clock,
+      nowMs: params.nowMs,
     });
   }
 }
