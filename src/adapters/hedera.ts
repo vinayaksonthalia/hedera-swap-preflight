@@ -51,11 +51,12 @@ export interface SimulationResult {
 }
 
 export function createHederaTestnetClient(
-  rpcUrl: string = HEDERA_TESTNET_RPC_URL
+  rpcUrl: string = HEDERA_TESTNET_RPC_URL,
+  retryCount?: number
 ): PublicClient {
   return createPublicClient({
     chain: hederaTestnetChain,
-    transport: http(rpcUrl),
+    transport: http(rpcUrl, { retryCount }),
   });
 }
 

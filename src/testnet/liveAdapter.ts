@@ -101,6 +101,7 @@ export class LiveHederaSwapSigner implements SwapSigner {
     amountWeibars: string;
     minOutUnits: string;
     expiryMs: number;
+    beforeSign?: () => void;
   }): Promise<{
     txHash: string;
     nonce: number;
@@ -137,6 +138,7 @@ export class LiveHederaSwapSigner implements SwapSigner {
       ],
     });
 
+    params.beforeSign?.();
     const signedTxHex = await account.signTransaction({
       to: SAUCERSWAP_V1_ROUTER.evmAddress,
       data: calldata,
@@ -163,6 +165,7 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
   private readonly beforeSauceUnits: bigint | null;
   private readonly minOutUnits: bigint;
   private readonly receiptTimeoutMs: number;
+  private readonly requireTransactionCredit: boolean;
   private readonly evidenceByTxHash = new Map<string, LiveReceiptEvidence>();
 
   constructor(params: {
@@ -171,11 +174,13 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
     beforeSauceUnits?: bigint;
     minOutUnits: bigint;
     receiptTimeoutMs?: number;
+    requireTransactionCredit?: boolean;
   }) {
     this.client = params.client;
     this.accountId = params.accountId;
     this.beforeSauceUnits = params.beforeSauceUnits ?? null;
     this.minOutUnits = params.minOutUnits;
+    this.requireTransactionCredit = params.requireTransactionCredit ?? false;
     this.receiptTimeoutMs = params.receiptTimeoutMs ?? 60_000;
   }
 
@@ -205,6 +210,9 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
         timeout: this.receiptTimeoutMs,
       });
 
+      if (this.requireTransactionCredit && receipt.transactionHash.toLowerCase() !== params.txHash.toLowerCase()) {
+        return { status: 'UNKNOWN' };
+      }
       if (receipt.status === 'reverted') {
         return {
           status: 'REVERTED',
@@ -252,7 +260,7 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
         .getTransactionReceipt({ hash: txHash as Hex })
         .catch(() => null);
 
-      if (!receipt) {
+      if (!receipt || (this.requireTransactionCredit && receipt.transactionHash.toLowerCase() !== txHash.toLowerCase())) {
         return { status: 'PENDING' };
       }
 
@@ -312,6 +320,50 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
     }
   }
 
+  private async fetchTransactionCredit(consensusTimestamp: string): Promise<{
+    transactionId: string | null; sauceDeltaUnits: string | null;
+  }> {
+    type MirrorTransaction = {
+      transaction_id: string;
+      consensus_timestamp: string;
+      parent_consensus_timestamp: string | null;
+      name: string;
+      result: string;
+      nonce: number;
+      token_transfers?: { token_id: string; account: string; amount: number }[];
+    };
+    const readTransactions = async (path: string) => {
+      const response = await fetch(HEDERA_TESTNET_MIRROR_URL + path);
+      return response.ok ? (await response.json() as { transactions?: MirrorTransaction[] }).transactions : undefined;
+    };
+    const isParent = (row: MirrorTransaction) =>
+      row.consensus_timestamp === consensusTimestamp && row.nonce === 0 &&
+      row.name === 'ETHEREUMTRANSACTION' && row.result === 'SUCCESS';
+    const atTimestamp = await readTransactions('/transactions?timestamp=' + encodeURIComponent(consensusTimestamp));
+    const transactionId = atTimestamp?.find(isParent)?.transaction_id;
+    if (!transactionId) return { transactionId: null, sauceDeltaUnits: null };
+    const family = await readTransactions('/transactions/' + encodeURIComponent(transactionId));
+    if (!family?.some((row) => row.transaction_id === transactionId && isParent(row))) {
+      return { transactionId, sauceDeltaUnits: null };
+    }
+
+    // HTS credits normally appear in child records of the Ethereum transaction.
+    let netCredit = 0n;
+    const seen = new Set<number>();
+    for (const row of family) {
+      if (row.transaction_id !== transactionId || row.result !== 'SUCCESS' ||
+        !(isParent(row) || row.parent_consensus_timestamp === consensusTimestamp)) continue;
+      if (!Number.isSafeInteger(row.nonce) || seen.has(row.nonce)) return { transactionId, sauceDeltaUnits: null };
+      seen.add(row.nonce);
+      for (const transfer of row.token_transfers ?? []) {
+        if (transfer.token_id !== SAUCE_TOKEN.accountId || transfer.account !== this.accountId) continue;
+        if (!Number.isSafeInteger(transfer.amount)) return { transactionId, sauceDeltaUnits: null };
+        netCredit += BigInt(transfer.amount);
+      }
+    }
+    return { transactionId, sauceDeltaUnits: netCredit > 0n ? netCredit.toString() : null };
+  }
+
   private async fetchMirrorOnce(
     txHash: Hex,
     expectedBeforeSauceUnits?: string
@@ -339,7 +391,23 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
       const crData = (await crRes.json()) as {
         result?: string;
         timestamp?: string;
+        hash?: string;
+        to?: string;
       };
+      if (this.requireTransactionCredit) {
+        const verified = crData.hash?.toLowerCase() === txHash.toLowerCase() &&
+          crData.to?.toLowerCase() === SAUCERSWAP_V1_ROUTER.evmAddress.toLowerCase() &&
+          crData.result === 'SUCCESS' && crData.timestamp;
+        const credit = verified
+          ? await this.fetchTransactionCredit(verified)
+          : { transactionId: null, sauceDeltaUnits: null };
+        return {
+          afterStatus,
+          contractResultStatus: verified ? 'SUCCESS' : null,
+          consensusTimestamp: verified || null,
+          ...credit,
+        };
+      }
       contractResultStatus = crData.result ?? null;
       consensusTimestamp = crData.timestamp ?? null;
 
@@ -401,7 +469,7 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
     let sauceDeltaUnits: string | null = null;
     if (hasTxTokenTransferEvidence) {
       sauceDeltaUnits = txTokenTransferCredit.toString();
-    } else {
+    } else if (!this.requireTransactionCredit) {
       const baselineBefore =
         expectedBeforeSauceUnits !== undefined
           ? BigInt(expectedBeforeSauceUnits)

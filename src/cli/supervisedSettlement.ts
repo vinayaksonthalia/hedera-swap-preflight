@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
+  proposedLiveHold, runSupervisedLive, settlementApproval, type LiveAction, type LiveCliDependencies,
+} from './supervisedLive.js';
+import { checkSupervisedKeys } from '../testnet/supervisedLiveAdapters.js';
+import {
   createHederaTestnetClient,
   fetchMirrorAccountStatus,
   fetchVerifiedQuote,
@@ -27,6 +31,7 @@ import {
   SUPERVISED_DEFAULT_INTENT_ID,
   SUPERVISED_EXPECTED_WRITE_COUNT,
   SUPERVISED_HCS_FEE_CEILING_HBAR,
+  SUPERVISED_HCS_PER_TX_CAP_HBAR,
   SUPERVISED_PAYER_ACCOUNT_ID,
   SUPERVISED_SWAP_FEE_CEILING_HBAR,
   SUPERVISED_SWAP_PRINCIPAL_HBAR,
@@ -68,6 +73,9 @@ export interface SupervisedSettlementPreview {
     swapHbar: string;
     hcsTwoMessagesHbar: string;
     totalTestnetHbar: string;
+    principalHbar: string;
+    maximumDebitHbar: string;
+    hcsPerTransactionHbar: string;
   };
   proposedPayloads: {
     hold: {
@@ -160,6 +168,9 @@ export function buildSupervisedSettlementPreview(options?: {
       swapHbar: SUPERVISED_SWAP_FEE_CEILING_HBAR,
       hcsTwoMessagesHbar: SUPERVISED_HCS_FEE_CEILING_HBAR,
       totalTestnetHbar: SUPERVISED_TOTAL_FEE_CEILING_HBAR,
+      principalHbar: SUPERVISED_SWAP_PRINCIPAL_HBAR,
+      maximumDebitHbar: SUPERVISED_TOTAL_MAX_DEBIT_HBAR,
+      hcsPerTransactionHbar: SUPERVISED_HCS_PER_TX_CAP_HBAR,
     },
     proposedPayloads: {
       hold: {
@@ -177,9 +188,12 @@ export function buildSupervisedSettlementPreview(options?: {
       'HOLD audit is missing, unconfirmed, or stuck in RECONCILIATION_REQUIRED on Mirror Node',
       'Single-use approval is missing, already consumed, expired, or superseded (APPROVAL_SUPERSEDED)',
       'Newer active hold (e.g. DEMO-INC-V1-003) detected immediately before broadcast (WITHHELD_NEWER_HOLD, 0 broadcast calls)',
-      'Route invalid, quote stale/expired, simulation failed, or estimated swap fee > 2.5 HBAR',
+      'Route invalid, quote stale/expired, simulation failed, or buffered signed gas exposure > 2.5 HBAR',
       'Uncertain swap broadcast (BROADCAST_ATTEMPTED) reconciles original txHash only — never sends a replacement',
       'Swap recipient != 0.0.11745810 or creditedSauceUnits < minOutUnits blocks SETTLED audit',
+      'Operator confirmation, exact purchase generation, snapshot approval, or 2.7 HBAR budget approval missing',
+      'Payer key or topic submit key unavailable, unsupported or mismatched, or immutable topic fee policy unverified',
+      'HCS audit attempt unresolved: reconcile its original transaction ID and payload hash',
       'Consensus timestamp ordering holdTs < swapTs < settledTs violated blocks SETTLED audit',
     ],
   };
@@ -412,12 +426,15 @@ export async function runLivePreviewCli(options: {
     intentId: options.intentId,
   });
 
+  const snapshot = options.dbPath && fs.existsSync(options.dbPath)
+    ? loadWorkbenchPurchaseForSettlement(options.dbPath, options.intentId) : null;
   const client = createHederaTestnetClient();
   const hbarAmount = convertHbarAmount(SUPERVISED_SWAP_PRINCIPAL_HBAR);
-  const [accountStatus, topicResp, quote] = await Promise.all([
+  const [accountStatus, topicResp, quote, keys] = await Promise.all([
     fetchMirrorAccountStatus(SUPERVISED_PAYER_ACCOUNT_ID),
     fetch(`${HEDERA_TESTNET_MIRROR_URL}/topics/${SUPERVISED_TOPIC_ID}`),
     fetchVerifiedQuote(client, hbarAmount.tinybarsQuoteUnits),
+    checkSupervisedKeys(),
   ]);
 
   const topicJson = topicResp.ok
@@ -429,7 +446,12 @@ export async function runLivePreviewCli(options: {
     : null;
 
   const minOutUnits = calculateMinOut(quote.expectedSauceOut, 100);
-  const deadlineSeconds = Math.floor(Date.now() / 1000) + 600;
+  const nowMs = Date.now();
+  const clearanceDeadline = snapshot?.clearanceExpiryMs === null || !snapshot
+    ? 0 : Math.min(snapshot.expiryMs, snapshot.clearanceExpiryMs);
+  const currentClearance = snapshot?.routeValid && snapshot.state === 'CREATED' &&
+    snapshot.advisoryCleared && snapshot.activeIncidentIds.length === 0 && clearanceDeadline >= nowMs + 1000;
+  const deadlineSeconds = Math.floor((currentClearance ? clearanceDeadline : nowMs + 600_000) / 1000);
   const expiryIso = new Date(deadlineSeconds * 1000).toISOString();
 
   const simulation = await simulateSwapReadOnly(client, {
@@ -447,6 +469,14 @@ export async function runLivePreviewCli(options: {
       simulation.succeeded
   );
 
+  const currentHold = snapshot?.routeValid && snapshot.state === 'HELD' && snapshot.expiryMs > nowMs &&
+    snapshot.clearedIncidentIds.includes('DEMO-INC-V1-001') && snapshot.activeIncidentIds.includes('DEMO-INC-V1-002');
+  const hold = currentHold && snapshot ? proposedLiveHold(snapshot) : null;
+  const holdJson = hold ? JSON.stringify(hold) : null;
+  const maxGasWei = simulation.estimatedGas && simulation.gasPriceWei
+    ? ((BigInt(simulation.estimatedGas) * 120n + 99n) / 100n) * BigInt(simulation.gasPriceWei)
+    : null;
+
   return {
     ok,
     output: {
@@ -455,6 +485,7 @@ export async function runLivePreviewCli(options: {
       signingCalls: 0,
       broadcastCalls: 0,
       intentId: basePreview.intentId,
+      configuredKeyChecks: keys,
       pinnedChecks: {
         chainId: HEDERA_TESTNET_CHAIN_ID,
         routerAccountId: SAUCERSWAP_V1_ROUTER.accountId,
@@ -484,9 +515,11 @@ export async function runLivePreviewCli(options: {
         succeeded: simulation.succeeded,
         estimatedGas: simulation.estimatedGas,
         estimatedFeeHbar: simulation.estimatedFeeHbar,
+        bufferedGasExposureHbar: maxGasWei === null ? null : formatUnits(maxGasWei, 18),
         reason: simulation.reason,
       },
-      enforcedLimits: {
+      proposedLimits: {
+        hcsPerTransactionHbar: SUPERVISED_HCS_PER_TX_CAP_HBAR,
         swapPrincipalHbar: SUPERVISED_SWAP_PRINCIPAL_HBAR,
         swapFeeCeilingHbar: SUPERVISED_SWAP_FEE_CEILING_HBAR,
         hcsTwoMessagesFeeCeilingHbar: SUPERVISED_HCS_FEE_CEILING_HBAR,
@@ -496,120 +529,94 @@ export async function runLivePreviewCli(options: {
       purchaseContext: basePreview.purchaseContext,
       expectedWriteCount: basePreview.expectedWriteCount,
       writeBreakdown: basePreview.writeBreakdown,
-      proposedPayloads: basePreview.proposedPayloads,
+      proposedPayloads: {
+        hold: holdJson ? { payload: hold, payloadSha256: sha256Hex(holdJson), byteLength: Buffer.byteLength(holdJson) } : null,
+        settled: {
+          ...basePreview.proposedPayloads.settled.payload,
+          evidenceDigest: '<original HOLD evidence digest>',
+          holdSequenceNumber: '<Mirror-confirmed HOLD sequence>',
+          purchaseCreatedAtMs: snapshot?.createdAtMs ?? '<generation>',
+          holdPayloadSha256: '<original HOLD payload hash>',
+          clearanceEvidenceDigest: snapshot?.advisoryCleared ? snapshot.evidenceDigest : '<later clearance digest>',
+          clearanceStateVersion: snapshot?.advisoryCleared ? snapshot.stateVersion : '<later clearance revision>',
+          minOutUnits: minOutUnits.toString(),
+        },
+      },
+      approvals: snapshot ? {
+        generation: snapshot.createdAtMs,
+        hold: holdJson ? sha256Hex(holdJson) : null,
+        settle: currentClearance && minOutUnits > 0n && simulation.succeeded
+          ? settlementApproval(snapshot, minOutUnits.toString()) : null,
+      } : null,
       abortConditions: basePreview.abortConditions,
       unverifiedReadOnly: [
-        'Exact charged HCS submission fee and EVM swap gas cost require live execution/receipt (only fee caps are enforced read-only).',
-        'Whether HEDERA_TESTNET_PRIVATE_KEY matches topic 0.0.11752691 submit_key requires signing/submission.',
-        'Actual nonce consumption, consensus inclusion, and post-swap SAUCE balance delta require live signing & broadcast.',
-      ],
-      liveCommandsForLaterReview: [
-        `npm run supervised-settlement -- --live-preview --db ${options.dbPath ?? '.workbench-intent.sqlite'} --intent-id ${options.intentId}`,
+        'Actual fees, nonce consumption, inclusion and transaction-specific SAUCE credit need a live receipt.',
+        'The signed EVM and HCS fee caps bound transaction parameters. Relay or network charges outside those parameters have no separate client-side cap.',
+        'The budget ledger covers this generation in this checkout. It cannot cap activity through other tools or a replaced ledger.',
       ],
     },
   };
 }
 
-function parseCliArgs(args: string[]): {
-  help: boolean;
-  action: 'preview' | 'live-preview' | 'mock-hold' | 'mock-settle';
-  dbPath?: string;
-  intentId?: string;
-  error?: string;
-} {
-  let help = false;
-  let action: 'preview' | 'live-preview' | 'mock-hold' | 'mock-settle' = 'preview';
-  let dbPath: string | undefined;
-  let intentId: string | undefined;
+type CliAction = 'preview' | 'live-preview' | 'mock-hold' | 'mock-settle' | 'check-keys' | LiveAction;
+const ACTION_FLAGS = {
+  '--preview': 'preview', '--live-preview': 'live-preview', '--mock-hold': 'mock-hold',
+  '--mock-settle': 'mock-settle', '--check-keys': 'check-keys', '--publish-hold': 'publish-hold',
+  '--settle': 'settle', '--recover-audit': 'recover-audit',
+} as const satisfies Record<string, CliAction>;
+const VALUE_FLAGS = ['--db', '--intent-id', '--confirm', '--max-debit', '--approval', '--min-out', '--generation'];
 
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === '--help' || arg === '-h') {
-      help = true;
-    } else if (arg === '--preview') {
-      action = 'preview';
-    } else if (arg === '--live-preview') {
-      action = 'live-preview';
-    } else if (arg === '--mock-hold') {
-      action = 'mock-hold';
-    } else if (arg === '--mock-settle') {
-      action = 'mock-settle';
-    } else if (arg === '--db') {
-      const val = args[i + 1];
-      if (!val || val.startsWith('--')) {
-        return { help, action, error: 'Missing value for --db' };
-      }
-      dbPath = val;
-      i += 1;
-    } else if (arg === '--intent-id') {
-      const val = args[i + 1];
-      if (!val || val.startsWith('--')) {
-        return { help, action, error: 'Missing value for --intent-id' };
-      }
-      intentId = val;
-      i += 1;
+export async function runSupervisedSettlementCli(args: string[], deps: LiveCliDependencies = {}) {
+  const values = new Map<string, string>();
+  let action: CliAction | undefined;
+  for (let index = 0; index < args.length; index++) {
+    const flag = args[index];
+    if (flag === '--help' || flag === '-h') {
+      return { ok: true, output: {
+        usage: 'npm run supervised-settlement -- [--preview | --live-preview | --check-keys | --mock-hold | --mock-settle | --publish-hold | --settle | --recover-audit] [--db <path>] [--intent-id <id>]',
+        liveOptions: 'Require --confirm <action-without-dashes> --max-debit 2.7 --generation <created-at-ms>. HOLD and settle require --approval <preview-hash>. Settle also requires --min-out <base-units>.',
+      } };
+    }
+    if (Object.hasOwn(ACTION_FLAGS, flag)) {
+      if (action) return { ok: false, output: { error: 'Choose a single action.' } };
+      action = ACTION_FLAGS[flag as keyof typeof ACTION_FLAGS];
+    } else if (VALUE_FLAGS.includes(flag) && args[index + 1] && !args[index + 1].startsWith('--') && !values.has(flag)) {
+      values.set(flag, args[++index]);
     } else {
-      return {
-        help,
-        action,
-        error: `Unsupported flag(s): ${arg}. This CLI supports --preview, --live-preview, --mock-hold, --mock-settle, --db <path>, --intent-id <id>.`,
-      };
+      return { ok: false, output: { error: 'Unknown, repeated or incomplete flag.' } };
     }
   }
 
-  return { help, action, dbPath, intentId };
-}
-
-async function main(): Promise<void> {
-  const parsed = parseCliArgs(process.argv.slice(2));
-  if (parsed.help) {
-    console.log(
-      'Usage: npm run supervised-settlement -- [--preview | --live-preview | --mock-hold | --mock-settle] [--db <path>] [--intent-id <id>]\n' +
-        'Supervised HOLD -> swap -> SETTLED CLI (0 live network writes).'
-    );
-    return;
+  const dbPath = values.get('--db') ?? '.workbench-intent.sqlite';
+  const intentId = values.get('--intent-id') ?? SUPERVISED_DEFAULT_INTENT_ID;
+  switch (action) {
+    case 'check-keys': {
+      const keys = await (deps.adapters?.checkKeys ?? checkSupervisedKeys)();
+      return {
+        ok: keys.payerKey === 'MATCH' && keys.payerEvmAddress === 'MATCH' && keys.hcsSubmitKey === 'MATCH',
+        output: { mode: 'READ_ONLY_KEY_CHECK', signingCalls: 0, liveNetworkWrites: 0, ...keys },
+      };
+    }
+    case 'live-preview': return runLivePreviewCli({ dbPath, intentId });
+    case 'mock-hold': return runMockHoldCli({ dbPath, intentId });
+    case 'mock-settle': return runMockSettleCli({ dbPath, intentId });
+    case 'publish-hold':
+    case 'settle':
+    case 'recover-audit':
+      return runSupervisedLive({
+        action, dbPath, intentId, confirm: values.get('--confirm'), maxDebit: values.get('--max-debit'),
+        approval: values.get('--approval'), minOut: values.get('--min-out'), generation: values.get('--generation'),
+      }, deps);
+    default: return { ok: true, output: buildSupervisedSettlementPreview({ dbPath: values.get('--db'), intentId }) };
   }
-
-  if (parsed.error) {
-    console.error(parsed.error);
-    process.exitCode = 1;
-    return;
-  }
-
-  const dbPath = parsed.dbPath ?? '.workbench-intent.sqlite';
-  const intentId = parsed.intentId ?? SUPERVISED_DEFAULT_INTENT_ID;
-
-  if (parsed.action === 'live-preview') {
-    const res = await runLivePreviewCli({ dbPath: parsed.dbPath, intentId });
-    console.log(JSON.stringify(res.output, null, 2));
-    if (!res.ok) process.exitCode = 1;
-    return;
-  }
-
-  if (parsed.action === 'mock-hold') {
-    const res = await runMockHoldCli({ dbPath, intentId });
-    console.log(JSON.stringify(res.output, null, 2));
-    if (!res.ok) process.exitCode = 1;
-    return;
-  }
-
-  if (parsed.action === 'mock-settle') {
-    const res = await runMockSettleCli({ dbPath, intentId });
-    console.log(JSON.stringify(res.output, null, 2));
-    if (!res.ok) process.exitCode = 1;
-    return;
-  }
-
-  const preview = buildSupervisedSettlementPreview({
-    dbPath: parsed.dbPath,
-    intentId,
-  });
-  console.log(JSON.stringify(preview, null, 2));
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  main().catch((err: unknown) => {
-    console.error(err);
+  runSupervisedSettlementCli(process.argv.slice(2)).then(({ ok, output }) => {
+    console.log(JSON.stringify(output, null, 2));
+    if (!ok) process.exitCode = 1;
+  }).catch(() => {
+    console.error('Supervised settlement command failed. Check the local ledger before retrying.');
     process.exitCode = 1;
   });
 }

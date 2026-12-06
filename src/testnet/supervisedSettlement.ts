@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { validatePinnedRoute } from '../preflight/validation.js';
 import { parseDecimalToUnits } from '../preflight/units.js';
 
 export const SUPERVISED_TOPIC_ID = '0.0.11752691';
@@ -7,6 +8,7 @@ export const SUPERVISED_PAYER_ACCOUNT_ID = '0.0.11745810';
 export const SUPERVISED_DEFAULT_INTENT_ID = 'intent-workbench-v1-hbar-sauce-01';
 export const SUPERVISED_SWAP_FEE_CEILING_HBAR = '2.5';
 export const SUPERVISED_HCS_FEE_CEILING_HBAR = '0.1';
+export const SUPERVISED_HCS_PER_TX_CAP_HBAR = '0.05';
 export const SUPERVISED_TOTAL_FEE_CEILING_HBAR = '2.6';
 export const SUPERVISED_SWAP_PRINCIPAL_HBAR = '0.1';
 export const SUPERVISED_TOTAL_MAX_DEBIT_HBAR = '2.7';
@@ -46,6 +48,8 @@ export interface WorkbenchPurchaseSettlementSnapshot {
   quoteQuotedAtMs: number | null;
   maxQuoteAgeMs: number | null;
   expiryMs: number;
+  clearanceExpiryMs: number | null;
+  routeValid: boolean;
   estimatedFeeHbar: string | null;
 }
 
@@ -186,8 +190,8 @@ export function swapRecordKey(
   return mode === 'LIVE' ? `LIVE:${base}` : base;
 }
 
-export function sha256Hex(text: string): string {
-  return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+export function sha256Hex(text: string | Uint8Array): string {
+  return crypto.createHash('sha256').update(text).digest('hex');
 }
 
 export function parseConsensusTimestampNs(
@@ -212,6 +216,8 @@ export function buildHoldAuditPayload(params: {
   activeIncidentIds: string[];
   evidenceDigest: string;
   provenance?: SupervisedProvenance;
+  purchaseCreatedAtMs?: number;
+  holdStateVersion?: number;
 }): Record<string, unknown> {
   return {
     recordType: 'SUPERVISED_AUDIT_RECORD',
@@ -224,6 +230,8 @@ export function buildHoldAuditPayload(params: {
     activeIncidentIds: [...params.activeIncidentIds].sort(),
     revisions: JSON.parse(canonicalRevisionsJson(params.revisions)),
     evidenceDigest: params.evidenceDigest,
+    ...(params.purchaseCreatedAtMs === undefined ? {} : { purchaseCreatedAtMs: params.purchaseCreatedAtMs }),
+    ...(params.holdStateVersion === undefined ? {} : { holdStateVersion: params.holdStateVersion }),
     txHash: null,
   };
 }
@@ -236,6 +244,13 @@ export function buildSettledAuditPayload(params: {
   evidenceDigest: string;
   holdSequenceNumber: number | null;
   provenance?: SupervisedProvenance;
+  liveReferences?: {
+    purchaseCreatedAtMs: number;
+    holdPayloadSha256: string;
+    clearanceEvidenceDigest: string;
+    clearanceStateVersion: number;
+    minOutUnits: string;
+  };
 }): Record<string, unknown> {
   return {
     recordType: 'SUPERVISED_AUDIT_RECORD',
@@ -249,6 +264,7 @@ export function buildSettledAuditPayload(params: {
     swapConsensusTimestamp: params.swapConsensusTimestamp,
     evidenceDigest: params.evidenceDigest,
     holdSequenceNumber: params.holdSequenceNumber,
+    ...params.liveReferences,
   };
 }
 
@@ -258,9 +274,11 @@ export function loadWorkbenchPurchaseForSettlement(
 ): WorkbenchPurchaseSettlementSnapshot | null {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
+    db.exec('BEGIN');
     const intentRow = db
       .prepare(
-        `SELECT intent_id, created_at_ms, state, advisory_cleared, incident_revisions_json, expiry_ms
+        `SELECT intent_id, created_at_ms, state, advisory_cleared, incident_revisions_json, expiry_ms,
+                clearance_expires_at_ms, active_incident_id, route_json, amount_hbar, recipient
          FROM intents WHERE intent_id = ?`
       )
       .get(intentId) as
@@ -271,6 +289,11 @@ export function loadWorkbenchPurchaseForSettlement(
           advisory_cleared: number;
           incident_revisions_json?: string;
           expiry_ms: number;
+          clearance_expires_at_ms: number | null;
+          active_incident_id: string | null;
+          route_json: string;
+          amount_hbar: string;
+          recipient: string;
         }
       | undefined;
     if (!intentRow) return null;
@@ -311,6 +334,18 @@ export function loadWorkbenchPurchaseForSettlement(
       ? (JSON.parse(intentRow.incident_revisions_json) as Record<string, number>)
       : {};
     const activeIncidentIds = parseList(metaRow?.active_incident_ids_json);
+    let routeValid = false;
+    try {
+      const route = JSON.parse(intentRow.route_json);
+      validatePinnedRoute({ chainId: route.chainId, routerAddress: route.routerAddress,
+        path: [route.inputToken, route.outputToken] });
+      routeValid = route.environment === 'testnet' && route.venue === 'saucerswap' &&
+        route.version === 'v1' && route.operation === 'swap' &&
+        route.recipient === SUPERVISED_PAYER_ACCOUNT_ID && intentRow.recipient === SUPERVISED_PAYER_ACCOUNT_ID &&
+        intentRow.amount_hbar === SUPERVISED_SWAP_PRINCIPAL_HBAR;
+    } catch {
+      // An invalid stored route cannot authorize live execution.
+    }
     const clearedIncidentIds = parseList(metaRow?.cleared_incident_ids_json);
     const evidenceDigest = sha256Hex(
       JSON.stringify({
@@ -324,7 +359,7 @@ export function loadWorkbenchPurchaseForSettlement(
       createdAtMs: intentRow.created_at_ms,
       stateVersion: metaRow?.state_version ?? 1,
       state: intentRow.state,
-      advisoryCleared: intentRow.advisory_cleared === 1,
+      advisoryCleared: intentRow.advisory_cleared === 1 && intentRow.active_incident_id === null,
       activeIncidentIds,
       clearedIncidentIds,
       revisions,
@@ -332,6 +367,8 @@ export function loadWorkbenchPurchaseForSettlement(
       quoteQuotedAtMs: metaRow?.quote_quoted_at_ms ?? null,
       maxQuoteAgeMs: metaRow?.max_quote_age_ms ?? null,
       expiryMs: intentRow.expiry_ms,
+      clearanceExpiryMs: intentRow.clearance_expires_at_ms,
+      routeValid,
       estimatedFeeHbar: metaRow?.estimated_fee_hbar ?? null,
     };
   } finally {
@@ -627,6 +664,27 @@ export class SupervisedSettlementOrchestrator {
     });
   }
 
+  // One generation per live ledger. Retain each full phase reservation even
+  // if the network rejects the transaction or the process loses its response.
+  bindLiveBudget(intentId: string, purchaseCreatedAtMs: number, approvedDebit: string): boolean {
+    const approved = parseDecimalToUnits(approvedDebit, 8);
+    const maximum = parseDecimalToUnits(SUPERVISED_TOTAL_MAX_DEBIT_HBAR, 8);
+    if (approved !== maximum) return false;
+    return this.runImmediate(() => {
+      this.db.exec(`CREATE TABLE IF NOT EXISTS supervised_live_budget (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        intent_id TEXT NOT NULL,
+        purchase_created_at_ms INTEGER NOT NULL,
+        max_debit_tinybars INTEGER NOT NULL
+      )`);
+      this.db.prepare('INSERT OR IGNORE INTO supervised_live_budget VALUES (1, ?, ?, ?)')
+        .run(intentId, purchaseCreatedAtMs, Number(maximum));
+      return Boolean(this.db.prepare(`SELECT 1 FROM supervised_live_budget
+        WHERE singleton = 1 AND intent_id = ? AND purchase_created_at_ms = ? AND max_debit_tinybars = ?`)
+        .get(intentId, purchaseCreatedAtMs, Number(maximum)));
+    });
+  }
+
   async prepareHoldAudit(
     intentId: string,
     params: {
@@ -636,6 +694,7 @@ export class SupervisedSettlementOrchestrator {
       evidenceDigest: string;
       purchaseCreatedAtMs?: number;
       mode?: SupervisedExecutionMode;
+      holdStateVersion?: number;
       estimatedHcsFeeHbar?: string;
       hcsSubmitter: SupervisedHcsSubmitter;
     }
@@ -721,6 +780,8 @@ export class SupervisedSettlementOrchestrator {
       clearedIncidentIds: params.clearedIncidentIds,
       activeIncidentIds: params.activeIncidentIds,
       evidenceDigest: params.evidenceDigest,
+      purchaseCreatedAtMs: mode === 'LIVE' ? purchaseCreatedAtMs : undefined,
+      holdStateVersion: params.holdStateVersion,
     });
     const payloadJson = JSON.stringify(payload);
     const payloadSha256 = sha256Hex(payloadJson);
@@ -830,6 +891,7 @@ export class SupervisedSettlementOrchestrator {
     evidenceDigest?: string;
     recipient?: string;
     nowMs?: number;
+    holdPayloadSha256?: string;
     checkActiveHoldBeforeBroadcast?: () => Promise<string[]> | string[];
     signer: SupervisedSwapSigner;
     submitter: SupervisedSwapSubmitter;
@@ -900,8 +962,9 @@ export class SupervisedSettlementOrchestrator {
       (mode === 'LIVE' &&
         (!holdEvent.consensusTimestamp ||
           holdEvent.sequenceNumber === null ||
-          (params.evidenceDigest !== undefined &&
-            holdEvent.evidenceDigest !== params.evidenceDigest)))
+          (params.holdPayloadSha256 !== undefined
+            ? holdEvent.payloadSha256 !== params.holdPayloadSha256
+            : params.evidenceDigest !== undefined && holdEvent.evidenceDigest !== params.evidenceDigest)))
     ) {
       return {
         status: 'BLOCKED',
@@ -1353,6 +1416,7 @@ export class SupervisedSettlementOrchestrator {
     intentId: string;
     evidenceDigest: string;
     minOutUnits: string;
+    clearance?: { evidenceDigest: string; stateVersion: number };
     purchaseCreatedAtMs?: number;
     mode?: SupervisedExecutionMode;
     estimatedHcsFeeHbar?: string;
@@ -1431,6 +1495,16 @@ export class SupervisedSettlementOrchestrator {
       };
     }
 
+    if (mode === 'LIVE') {
+      if (existing) return this.recoverAuditOnly(params);
+      if (!params.clearance) return { status: 'BLOCKED', reason: 'CLEARANCE_EVIDENCE_REQUIRED' };
+      const holdNs = parseConsensusTimestampNs(holdEvent.consensusTimestamp);
+      const swapNs = parseConsensusTimestampNs(swap.swapConsensusTimestamp);
+      if (holdNs === null || swapNs === null || holdNs >= swapNs) {
+        return { status: 'BLOCKED', reason: 'INVALID_HOLD_SWAP_TIMESTAMP_ORDER' };
+      }
+    }
+
     const payload = buildSettledAuditPayload({
       intentId: params.intentId,
       txHash: swap.txHash,
@@ -1438,6 +1512,13 @@ export class SupervisedSettlementOrchestrator {
       swapConsensusTimestamp: swap.swapConsensusTimestamp,
       evidenceDigest: params.evidenceDigest,
       holdSequenceNumber: holdEvent.sequenceNumber,
+      liveReferences: mode === 'LIVE' && params.clearance ? {
+        purchaseCreatedAtMs,
+        holdPayloadSha256: holdEvent.payloadSha256,
+        clearanceEvidenceDigest: params.clearance.evidenceDigest,
+        clearanceStateVersion: params.clearance.stateVersion,
+        minOutUnits: params.minOutUnits,
+      } : undefined,
     });
     const payloadJson = JSON.stringify(payload);
     const payloadSha256 = sha256Hex(payloadJson);
@@ -1448,36 +1529,18 @@ export class SupervisedSettlementOrchestrator {
       payloadSha256,
     });
 
-    this.runImmediate(() => {
-      this.db
-        .prepare(
-          `INSERT INTO supervised_audit_events (
-            event_key, intent_id, mode, purchase_created_at_ms, phase, state, tx_id, sequence_number, consensus_timestamp,
-            payload_json, payload_sha256, evidence_digest
-          ) VALUES (?, ?, ?, ?, 'SETTLED', 'NOT_SENT', NULL, NULL, NULL, ?, ?, ?)
-          ON CONFLICT(event_key) DO UPDATE SET
-            state = 'SUBMIT_ATTEMPTED',
-            tx_id = ?`
-        )
-        .run(
-          eventKey,
-          params.intentId,
-          mode,
-          purchaseCreatedAtMs,
-          payloadJson,
-          payloadSha256,
-          params.evidenceDigest,
-          txId
-        );
-
-      this.db
-        .prepare(
-          `UPDATE supervised_audit_events
-           SET state = 'SUBMIT_ATTEMPTED', tx_id = ?
-           WHERE event_key = ?`
-        )
-        .run(txId, eventKey);
-    });
+    const recorded = this.runImmediate(() => this.db
+      .prepare(
+        `INSERT INTO supervised_audit_events (
+          event_key, intent_id, mode, purchase_created_at_ms, phase, state, tx_id, sequence_number, consensus_timestamp,
+          payload_json, payload_sha256, evidence_digest
+        ) VALUES (?, ?, ?, ?, 'SETTLED', 'SUBMIT_ATTEMPTED', ?, NULL, NULL, ?, ?, ?)
+        ${mode === 'LIVE' ? 'ON CONFLICT(event_key) DO NOTHING' :
+          "ON CONFLICT(event_key) DO UPDATE SET state = 'SUBMIT_ATTEMPTED', tx_id = excluded.tx_id"}`
+      )
+      .run(eventKey, params.intentId, mode, purchaseCreatedAtMs, txId, payloadJson, payloadSha256, params.evidenceDigest)
+      .changes === 1);
+    if (!recorded) return this.recoverAuditOnly(params);
 
     const submitRes = await params.hcsSubmitter.submit({
       topicId: SUPERVISED_TOPIC_ID,

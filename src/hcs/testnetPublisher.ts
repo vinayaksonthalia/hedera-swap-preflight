@@ -169,6 +169,7 @@ export class HederaTestnetHcsAdapter implements HcsNetworkAdapter {
     txId: string;
     topicId: string;
     messageJson: string;
+    singleAttempt?: boolean;
     maxTransactionFeeHbar: string;
   }): Promise<{
     status: 'PUBLISHED' | 'UNCERTAIN';
@@ -176,14 +177,20 @@ export class HederaTestnetHcsAdapter implements HcsNetworkAdapter {
     consensusTimestamp?: string | null;
     error?: string;
   }> {
+    if (params.singleAttempt && Buffer.byteLength(params.messageJson) > 1024) {
+      throw new Error('HCS_SINGLE_MESSAGE_SIZE_EXCEEDED');
+    }
     const { client, operatorKey } = this.createClientWithOperator();
     try {
       const tx = new TopicMessageSubmitTransaction()
         .setTransactionId(TransactionId.fromString(params.txId))
         .setTopicId(params.topicId)
         .setMessage(params.messageJson)
-        .setMaxTransactionFee(Hbar.fromString(params.maxTransactionFeeHbar))
-        .freezeWith(client);
+        .setMaxTransactionFee(Hbar.fromString(params.maxTransactionFeeHbar));
+      if (params.singleAttempt) {
+        tx.setChunkSize(1024).setMaxChunks(1).setRegenerateTransactionId(false).setMaxAttempts(1);
+      }
+      tx.freezeWith(client);
 
       const signedTx = await tx.sign(operatorKey);
       const response = await signedTx.execute(client);
