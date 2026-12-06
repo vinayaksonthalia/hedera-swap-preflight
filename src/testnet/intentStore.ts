@@ -15,6 +15,8 @@ export const DEFAULT_INTENT_DB_PATH = '.intent-lifecycle.sqlite';
 
 export type IntentState = 'CREATED' | 'HELD' | 'CONFIRMED' | 'EXPIRED';
 
+export type IntentExecutionMode = 'MOCK' | 'LIVE';
+
 export type IntentExecutionState =
   | 'IDLE'
   | 'CLAIMED'
@@ -56,6 +58,9 @@ export interface IntentRecord {
   expiryMs: number;
   state: IntentState;
   executionState: IntentExecutionState;
+  executionMode: IntentExecutionMode | null;
+  executionMinOutUnits: string | null;
+  executionBeforeSauceUnits: string | null;
   activeIncidentId: string | null;
   lastRevision: number | null;
   incidentRevisions: Record<string, number>;
@@ -92,6 +97,9 @@ interface RawIntentRow {
   expiry_ms: number;
   state: IntentState;
   execution_state: IntentExecutionState;
+  execution_mode: IntentExecutionMode | null;
+  execution_min_out_units: string | null;
+  execution_before_sauce_units: string | null;
   active_incident_id: string | null;
   last_revision: number | null;
   incident_revisions_json: string;
@@ -129,6 +137,9 @@ function mapIntentRow(row: RawIntentRow): IntentRecord {
     expiryMs: row.expiry_ms,
     state: row.state,
     executionState: row.execution_state,
+    executionMode: row.execution_mode ?? null,
+    executionMinOutUnits: row.execution_min_out_units ?? null,
+    executionBeforeSauceUnits: row.execution_before_sauce_units ?? null,
     activeIncidentId: row.active_incident_id,
     lastRevision: row.last_revision,
     incidentRevisions: JSON.parse(
@@ -200,6 +211,9 @@ export class IntentStore {
           'CONFIRMED',
           'FAILED'
         )),
+        execution_mode TEXT CHECK(execution_mode IS NULL OR execution_mode IN ('MOCK', 'LIVE')),
+        execution_min_out_units TEXT,
+        execution_before_sauce_units TEXT,
         active_incident_id TEXT,
         last_revision INTEGER,
         incident_revisions_json TEXT NOT NULL DEFAULT '{}',
@@ -266,6 +280,19 @@ export class IntentStore {
     if (!colNames.has('operator_clearance_json')) {
       this.db.exec(
         'ALTER TABLE intents ADD COLUMN operator_clearance_json TEXT;'
+      );
+    }
+    if (!colNames.has('execution_mode')) {
+      this.db.exec('ALTER TABLE intents ADD COLUMN execution_mode TEXT;');
+    }
+    if (!colNames.has('execution_min_out_units')) {
+      this.db.exec(
+        'ALTER TABLE intents ADD COLUMN execution_min_out_units TEXT;'
+      );
+    }
+    if (!colNames.has('execution_before_sauce_units')) {
+      this.db.exec(
+        'ALTER TABLE intents ADD COLUMN execution_before_sauce_units TEXT;'
       );
     }
   }
@@ -471,8 +498,24 @@ export class IntentStore {
 
   tryClaimExecution(
     intentId: string,
-    nowMs: number = Date.now()
+    options?:
+      | number
+      | {
+          mode?: IntentExecutionMode;
+          minOutUnits?: string;
+          beforeSauceUnits?: string | null;
+          nowMs?: number;
+        }
   ): { claimed: true; intent: IntentRecord } | { claimed: false; intent: IntentRecord } {
+    const resolved =
+      typeof options === 'number'
+        ? { nowMs: options }
+        : (options ?? {});
+    const nowMs = resolved.nowMs ?? Date.now();
+    const mode = resolved.mode ?? null;
+    const minOutUnits = resolved.minOutUnits ?? null;
+    const beforeSauceUnits = resolved.beforeSauceUnits ?? null;
+
     return this.withImmediateTx(() => {
       const existing = this.db
         .prepare('SELECT * FROM intents WHERE intent_id = ?')
@@ -492,10 +535,14 @@ export class IntentStore {
       this.db
         .prepare(
           `UPDATE intents
-           SET execution_state = 'CLAIMED', updated_at_ms = ?
+           SET execution_state = 'CLAIMED',
+               execution_mode = COALESCE(?, execution_mode),
+               execution_min_out_units = COALESCE(?, execution_min_out_units),
+               execution_before_sauce_units = COALESCE(?, execution_before_sauce_units),
+               updated_at_ms = ?
            WHERE intent_id = ?`
         )
-        .run(nowMs, intentId);
+        .run(mode, minOutUnits, beforeSauceUnits, nowMs, intentId);
 
       const updated = this.db
         .prepare('SELECT * FROM intents WHERE intent_id = ?')
@@ -695,6 +742,7 @@ export interface ProcessAdvisoryUpdateParams {
   staleAfterSeconds?: number;
   maxQuoteAgeMs?: number;
   clearanceTtlMs?: number;
+  beforeSauceUnits?: string;
   clock?: () => number;
   nowMs?: number;
 }
@@ -705,7 +753,18 @@ export type IntentStepStatus =
   | 'EXPIRED_BLOCKED'
   | 'ALREADY_CONFIRMED'
   | 'IN_FLIGHT_BLOCKED'
-  | 'BROADCAST_PENDING';
+  | 'BROADCAST_PENDING'
+  | 'RECONCILIATION_PENDING'
+  | 'LIVE_RECONCILIATION_REQUIRED';
+
+export function isInFlightOrPending(intent: IntentRecord): boolean {
+  return (
+    intent.executionState === 'CLAIMED' ||
+    intent.executionState === 'SIGNED_NOT_SENT' ||
+    intent.executionState === 'BROADCAST_ATTEMPTED' ||
+    intent.executionState === 'BROADCAST_PENDING'
+  );
+}
 
 export interface IntentStepResult {
   status: IntentStepStatus;
@@ -732,6 +791,7 @@ export class IntentLifecycleRunner {
   private readonly staleAfterSeconds: number;
   private readonly maxQuoteAgeMs: number;
   private readonly clearanceTtlMs: number;
+  private readonly mode: IntentExecutionMode;
   private readonly clock?: () => number;
 
   constructor(
@@ -743,6 +803,7 @@ export class IntentLifecycleRunner {
       staleAfterSeconds?: number;
       maxQuoteAgeMs?: number;
       clearanceTtlMs?: number;
+      mode?: IntentExecutionMode;
       clock?: () => number;
     }
   ) {
@@ -752,6 +813,7 @@ export class IntentLifecycleRunner {
     this.staleAfterSeconds = options?.staleAfterSeconds ?? 3600;
     this.maxQuoteAgeMs = options?.maxQuoteAgeMs ?? 30_000;
     this.clearanceTtlMs = options?.clearanceTtlMs ?? 300_000;
+    this.mode = options?.mode ?? 'MOCK';
     this.clock = options?.clock;
   }
 
@@ -1182,7 +1244,12 @@ export class IntentLifecycleRunner {
     }
 
     // Atomic SQLite BEGIN IMMEDIATE claim before signing.
-    const claim = this.store.tryClaimExecution(intentId, nowMs);
+    const claim = this.store.tryClaimExecution(intentId, {
+      mode: this.mode,
+      minOutUnits: params.quote.minOutUnits,
+      beforeSauceUnits: params.beforeSauceUnits ?? null,
+      nowMs,
+    });
     if (!claim.claimed) {
       if (
         claim.intent.state === 'CONFIRMED' ||
@@ -1489,16 +1556,37 @@ export class IntentLifecycleRunner {
       };
     }
 
+    // Never allow a MOCK runner to reconcile or confirm a LIVE execution!
+    if (intent.executionMode === 'LIVE' && this.mode !== 'LIVE') {
+      return {
+        status: 'LIVE_RECONCILIATION_REQUIRED',
+        intent,
+        signingCalls: 0,
+        broadcastCalls: 0,
+        timeline: this.store.getTimeline(intent.intentId),
+      };
+    }
+
+    const settlementMode =
+      intent.executionMode === 'LIVE' ? 'LIVE_TESTNET' : 'MOCK_SETTLEMENT';
+
     let reconcileRes: Awaited<ReturnType<SwapSubmitter['reconcile']>>;
     try {
-      reconcileRes = await this.submitter.reconcile(intent.txHash);
+      reconcileRes = await this.submitter.reconcile(
+        intent.txHash,
+        intent.executionBeforeSauceUnits ?? undefined
+      );
     } catch {
       reconcileRes = { status: 'UNKNOWN' };
     }
 
+    const requiredMinOut = BigInt(
+      intent.executionMinOutUnits ?? params.quote.minOutUnits
+    );
+
     if (
       reconcileRes.status === 'CONFIRMED' &&
-      BigInt(reconcileRes.sauceDeltaUnits) >= BigInt(params.quote.minOutUnits)
+      BigInt(reconcileRes.sauceDeltaUnits) >= requiredMinOut
     ) {
       const updated = this.store.transitionAndAppendTimeline({
         intentId: intent.intentId,
@@ -1506,10 +1594,10 @@ export class IntentLifecycleRunner {
         executionState: 'CONFIRMED',
         activeIncidentId: null,
         lastRevision: intent.lastRevision,
-        reasons: ['RECONCILED_CONFIRMED', 'MOCK_SETTLEMENT_CONFIRMED'],
+        reasons: ['RECONCILED_CONFIRMED', `${settlementMode}_CONFIRMED`],
         stepLabel: params.stepLabel ?? 'RESTART_RECONCILE_CONFIRMED',
         provenanceLabel: params.provenanceLabel,
-        settlementMode: 'MOCK_SETTLEMENT',
+        settlementMode,
         signingCalls: 0,
         broadcastCalls: 0,
         nowMs,
@@ -1536,13 +1624,13 @@ export class IntentLifecycleRunner {
         reasons: [`RECONCILE_${reconcileRes.status}`],
         stepLabel: params.stepLabel ?? 'RESTART_RECONCILE_PENDING',
         provenanceLabel: params.provenanceLabel,
-        settlementMode: 'MOCK_SETTLEMENT',
+        settlementMode,
         signingCalls: 0,
         broadcastCalls: 0,
         nowMs,
       });
       return {
-        status: 'BROADCAST_PENDING',
+        status: 'RECONCILIATION_PENDING',
         intent: updated,
         signingCalls: 0,
         broadcastCalls: 0,
@@ -1564,7 +1652,7 @@ export class IntentLifecycleRunner {
       reasons: [failureReason],
       stepLabel: params.stepLabel ?? 'RESTART_RECONCILE_FAILED',
       provenanceLabel: params.provenanceLabel,
-      settlementMode: 'MOCK_SETTLEMENT',
+      settlementMode,
       signingCalls: 0,
       broadcastCalls: 0,
       nowMs,
@@ -1586,6 +1674,7 @@ export class IntentLifecycleRunner {
       provenanceLabel?: string;
       stepLabel?: string;
       maxQuoteAgeMs?: number;
+      beforeSauceUnits?: string;
       clock?: () => number;
       nowMs?: number;
     }
@@ -1609,6 +1698,28 @@ export class IntentLifecycleRunner {
         maxQuoteAgeMs: params.maxQuoteAgeMs,
         nowMs,
       });
+    }
+
+    if (
+      intent.executionState === 'SIGNED_NOT_SENT' ||
+      intent.executionState === 'BROADCAST_ATTEMPTED' ||
+      intent.executionState === 'BROADCAST_PENDING'
+    ) {
+      return this.reconcileExistingExecution(
+        intent,
+        {
+          notices: [],
+          provenanceLabel: params.provenanceLabel ?? 'OPERATOR_REVIEWED',
+          stepLabel: params.stepLabel,
+          quote: params.quote,
+          modelDecision: params.modelDecision,
+          maxQuoteAgeMs: params.maxQuoteAgeMs,
+          beforeSauceUnits: params.beforeSauceUnits,
+          clock: params.clock,
+          nowMs,
+        },
+        nowMs
+      );
     }
 
     const op = intent.operatorClearance;
@@ -1730,6 +1841,7 @@ export class IntentLifecycleRunner {
       trustedSources: ['operator-reviewed', ...this.trustedSources],
       maxQuoteAgeMs: params.maxQuoteAgeMs,
       clearanceTtlMs: Math.max(1, op.expiresAtMs - nowMs),
+      beforeSauceUnits: params.beforeSauceUnits,
       clock: params.clock,
       nowMs: params.nowMs,
     });

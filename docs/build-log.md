@@ -459,3 +459,30 @@
 - `npm run build` (`tsc`): Exited `0`.
 - `npm run typecheck` (`tsc --noEmit`): Exited `0`.
 - `npm test` (offline): **87/87 passed** across **18 suites** (0 failed, 0 skipped).
+
+---
+
+## 2026-12-06 — Live/Mock Recovery Isolation & Read-Only `fetch-network` / `--preview` Guard
+
+### Changes (`src/testnet/intentStore.ts`, `src/cli/intentOperator.ts`, `test/intent-operator.test.ts`)
+- **Live/Mock Recovery Isolation (`src/testnet/intentStore.ts`)**:
+  - Added `execution_mode` (`'MOCK' | 'LIVE' | null`), `execution_min_out_units`, and `execution_before_sauce_units` columns on `intents` (persisted in `tryClaimExecution`) and `mode?: 'MOCK' | 'LIVE'` on `IntentLifecycleRunner`.
+  - If `intent.executionMode === 'LIVE'` and `runner.mode !== 'LIVE'`, `reconcileExistingExecution` returns `LIVE_RECONCILIATION_REQUIRED` without calling the mock reconciler or mutating `executionState`/`txHash`.
+  - Passes `intent.executionBeforeSauceUnits` into `submitter.reconcile(txHash, expectedBeforeSauceUnits)` and verifies `actualSauceDeltaUnits >= BigInt(executionMinOutUnits)` before marking `CONFIRMED`; on `PENDING`/`UNKNOWN`, preserves `txHash` (`BROADCAST_PENDING`) and returns `RECONCILIATION_PENDING`.
+  - Added `isInFlightOrPending(intent)` helper; `reevaluateWithOperatorClearance` reconciles in-flight states before checking `operatorClearance === null`.
+- **Read-Only `fetch-network` / `--preview` (`src/cli/intentOperator.ts`)**:
+  - Both `fetch-network` and `reevaluate --preview` check `isInFlightOrPending` (`CLAIMED`, `SIGNED_NOT_SENT`, `BROADCAST_ATTEMPTED`, `BROADCAST_PENDING`) and return `HELD` / `executionPreserved: true` with `0` reconciler/sign/broadcast calls, preserving `txHash` and `executionMode`.
+- **New Regression Tests (`test/intent-operator.test.ts`, 6/6 passing)**:
+  - `fetch-network with HTTP 503 preserves LIVE BROADCAST_ATTEMPTED intent and original txHash with 0 sign/broadcast calls`
+  - `live restart with UNKNOWN receipt preserves original txHash and BROADCAST_PENDING with 0 new sign/broadcast calls`
+
+### Fresh Read-Only Supervised Preview (`.intent-supervised.sqlite`, `intent-v1-hbar-sauce-supervised-01`)
+- `mode`: `"SUPERVISED_TESTNET_PREVIEW"`, `provenance`: `"OPERATOR_REVIEWED_ADAPTED_REPLAY"`, `signingCalls: 0`, `broadcastCalls: 0`
+- `groq`: `{ model: "openai/gpt-oss-20b", valid: true, recommendation: "EXECUTE", latencyMs: 689 }`
+- `quote`: `{ chainId: 296, router: "0.0.19264", inputHbar: "0.1", expectedSauceOut: "5.517511 SAUCE", expectedOutUnits: "5517511", quotedAtMs: 1796533967586 }`
+- `minOut`: `"5.462335 SAUCE (5462335 units)"`, `estimatedFeeHbar`: `"0.276911210000000000"`, `feeCeilingHbar`: `"2.5"`, `simulationSucceeded`: `true`, `estimatedGas`: `"154699"`, `expiryIso`: `"2026-12-06T06:04:05.088Z"`
+
+### Checks
+- `npm run build` (`tsc`): Exited `0`.
+- `npm run typecheck` (`tsc --noEmit`): Exited `0`.
+- `npm test` (offline): **89/89 passed** across **18 suites** (0 failed, 0 skipped).

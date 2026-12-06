@@ -36,6 +36,7 @@ import {
 import {
   IntentLifecycleRunner,
   IntentStore,
+  isInFlightOrPending,
   type OperatorClearanceLabel,
 } from '../testnet/intentStore.js';
 import type {
@@ -104,6 +105,8 @@ export interface RunIntentOperatorOptions {
   clock?: () => number;
   signer?: SwapSigner;
   submitter?: SwapSubmitter;
+  liveSigner?: SwapSigner;
+  liveSubmitter?: SwapSubmitter;
 }
 
 export function fetchHederaStatusContext(options?: {
@@ -328,6 +331,31 @@ export async function runIntentOperatorCli(
         nowMs,
       });
 
+      const loaded = store.getIntent(args.intentId);
+      if (loaded && isInFlightOrPending(loaded)) {
+        return {
+          command: 'fetch-network',
+          sqliteDbPath: dbPath,
+          intentId: args.intentId,
+          sourceProvenance: statusResult.provenanceLabel,
+          fetchOk: statusResult.ok,
+          routeSpecificClearancePresent:
+            statusResult.routeSpecificClearancePresent,
+          missingEvidence: statusResult.missingEvidence,
+          overallStatus: statusResult.overallStatus,
+          status: 'HELD',
+          executionPreserved: true,
+          state: loaded.state,
+          executionState: loaded.executionState,
+          executionMode: loaded.executionMode,
+          txHash: loaded.txHash,
+          activeIncidentId: loaded.activeIncidentId,
+          policyReasons: ['IN_FLIGHT_OR_PENDING_PRESERVED'],
+          signingCalls: 0,
+          broadcastCalls: 0,
+        };
+      }
+
       const res = await runner.processAdvisoryUpdate(args.intentId, {
         notices: statusResult.notices,
         provenanceLabel: statusResult.provenanceLabel,
@@ -471,6 +499,118 @@ export async function runIntentOperatorCli(
         signingCalls,
         broadcastCalls,
       };
+    }
+
+    if (isInFlightOrPending(existingIntent)) {
+      if (args.preview) {
+        return {
+          command: 'reevaluate',
+          mode: 'SUPERVISED_TESTNET_PREVIEW',
+          sqliteDbPath: dbPath,
+          intentId: args.intentId,
+          status: 'HELD',
+          executionPreserved: true,
+          state: existingIntent.state,
+          executionState: existingIntent.executionState,
+          executionMode: existingIntent.executionMode,
+          txHash: existingIntent.txHash,
+          provenanceSummary,
+          signingCalls: 0,
+          broadcastCalls: 0,
+        };
+      }
+
+      if (args.liveTestnet) {
+        let liveSigner = options.liveSigner;
+        let liveSubmitter = options.liveSubmitter;
+        if (!liveSigner || !liveSubmitter) {
+          const { LiveHederaSwapSigner, LiveHederaSwapSubmitter } =
+            await import('../testnet/liveAdapter.js');
+          const liveClient = createHederaTestnetClient();
+          liveSigner =
+            liveSigner ??
+            new LiveHederaSwapSigner({
+              client: liveClient,
+              expectedRecipientEvm: OPERATOR_RECIPIENT_EVM,
+              gasLimit: 200_000n,
+              gasPriceWei: 2_000_000_000_000n,
+              feeCeilingWei: parseDecimalToUnits(args.feeCeilingHbar, 18),
+            });
+          liveSubmitter =
+            liveSubmitter ??
+            new LiveHederaSwapSubmitter({
+              client: liveClient,
+              accountId: OPERATOR_RECIPIENT_ID,
+              beforeSauceUnits:
+                existingIntent.executionBeforeSauceUnits !== null
+                  ? BigInt(existingIntent.executionBeforeSauceUnits)
+                  : undefined,
+              minOutUnits:
+                existingIntent.executionMinOutUnits !== null
+                  ? BigInt(existingIntent.executionMinOutUnits)
+                  : 1n,
+            });
+        }
+
+        const liveReconcileRunner = new IntentLifecycleRunner(
+          store,
+          {
+            async signSwap(p) {
+              signingCalls += 1;
+              return liveSigner!.signSwap(p);
+            },
+          },
+          {
+            async broadcast(p) {
+              broadcastCalls += 1;
+              return liveSubmitter!.broadcast(p);
+            },
+            async reconcile(txHash, expectedBefore) {
+              return liveSubmitter!.reconcile(txHash, expectedBefore);
+            },
+          },
+          {
+            trustedSources: [
+              'demo-replay-saucerswap-feed',
+              'hedera-status-feed',
+              'operator-reviewed',
+            ],
+            mode: 'LIVE',
+            clock,
+          }
+        );
+
+        const recRes = await liveReconcileRunner.reevaluateWithOperatorClearance(
+          args.intentId,
+          {
+            quote: fallbackQuote,
+            modelDecision: { recommendation: 'EXECUTE' },
+            provenanceLabel:
+              existingIntent.operatorClearance?.label ??
+              'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+            stepLabel: 'RECONCILE_EXISTING_LIVE_EXECUTION',
+            clock,
+            ...(options.clock ? {} : { nowMs }),
+          }
+        );
+
+        return {
+          command: 'reevaluate',
+          sqliteDbPath: dbPath,
+          settlementMode: 'LIVE_HEDERA_TESTNET',
+          intentId: args.intentId,
+          status: recRes.status,
+          state: recRes.intent.state,
+          executionState: recRes.intent.executionState,
+          executionMode: recRes.intent.executionMode,
+          txHash: recRes.intent.txHash,
+          nonce: recRes.intent.nonce,
+          policyReasons: recRes.intent.policyReasons,
+          provenanceSummary,
+          signingCalls,
+          broadcastCalls,
+        };
+      }
     }
 
     const op = existingIntent.operatorClearance;
@@ -714,47 +854,58 @@ export async function runIntentOperatorCli(
     let activeRunner = runner;
     let settlementMode: 'MOCK_SETTLEMENT' | 'LIVE_HEDERA_TESTNET' =
       'MOCK_SETTLEMENT';
+    let beforeSauceUnitsForClaim: string | undefined;
 
     if (args.liveTestnet) {
-      const { LiveHederaSwapSigner, LiveHederaSwapSubmitter } = await import(
-        '../testnet/liveAdapter.js'
-      );
+      let liveSigner = options.liveSigner;
+      let liveSubmitter = options.liveSubmitter;
       const liveClient = client ?? createHederaTestnetClient();
       const beforeStatus = await fetchMirrorAccountStatus(OPERATOR_RECIPIENT_ID);
       const beforeSauceUnits = BigInt(beforeStatus.sauceBalanceUnits ?? '0');
-      const gasLimit = (BigInt(sim.estimatedGas!) * 110n) / 100n;
-      const gasPriceWei = BigInt(sim.gasPriceWei!);
-      const feeCeilingWei = parseDecimalToUnits(args.feeCeilingHbar, 18);
+      beforeSauceUnitsForClaim = beforeSauceUnits.toString();
 
-      const liveSigner = new LiveHederaSwapSigner({
-        client: liveClient,
-        expectedRecipientEvm: OPERATOR_RECIPIENT_EVM,
-        gasLimit,
-        gasPriceWei,
-        feeCeilingWei,
-      });
-      const liveSubmitter = new LiveHederaSwapSubmitter({
-        client: liveClient,
-        accountId: OPERATOR_RECIPIENT_ID,
-        beforeSauceUnits,
-        minOutUnits: minOut,
-      });
+      if (!liveSigner || !liveSubmitter) {
+        const { LiveHederaSwapSigner, LiveHederaSwapSubmitter } = await import(
+          '../testnet/liveAdapter.js'
+        );
+        const gasLimit = (BigInt(sim.estimatedGas!) * 110n) / 100n;
+        const gasPriceWei = BigInt(sim.gasPriceWei!);
+        const feeCeilingWei = parseDecimalToUnits(args.feeCeilingHbar, 18);
+
+        liveSigner =
+          liveSigner ??
+          new LiveHederaSwapSigner({
+            client: liveClient,
+            expectedRecipientEvm: OPERATOR_RECIPIENT_EVM,
+            gasLimit,
+            gasPriceWei,
+            feeCeilingWei,
+          });
+        liveSubmitter =
+          liveSubmitter ??
+          new LiveHederaSwapSubmitter({
+            client: liveClient,
+            accountId: OPERATOR_RECIPIENT_ID,
+            beforeSauceUnits,
+            minOutUnits: minOut,
+          });
+      }
 
       activeRunner = new IntentLifecycleRunner(
         store,
         {
           async signSwap(p) {
             signingCalls += 1;
-            return liveSigner.signSwap(p);
+            return liveSigner!.signSwap(p);
           },
         },
         {
           async broadcast(p) {
             broadcastCalls += 1;
-            return liveSubmitter.broadcast(p);
+            return liveSubmitter!.broadcast(p);
           },
           async reconcile(txHash, expectedBefore) {
-            return liveSubmitter.reconcile(txHash, expectedBefore);
+            return liveSubmitter!.reconcile(txHash, expectedBefore);
           },
         },
         {
@@ -763,6 +914,7 @@ export async function runIntentOperatorCli(
             'hedera-status-feed',
             'operator-reviewed',
           ],
+          mode: 'LIVE',
           clock,
         }
       );
@@ -778,6 +930,7 @@ export async function runIntentOperatorCli(
           quotedAtMs: liveQuote.quotedAtMs,
           estimatedFeeHbar: sim.estimatedFeeHbar ?? '0.30',
         },
+        beforeSauceUnits: beforeSauceUnitsForClaim,
         modelDecision: {
           recommendation: modelRes.recommendation,
         },

@@ -428,4 +428,167 @@ describe('Operator-Assisted Intent Resume CLI (offline)', () => {
     assert.equal(res.signingCalls, 0);
     assert.equal(res.broadcastCalls, 0);
   });
+
+  it('fetch-network with HTTP 503 preserves LIVE BROADCAST_ATTEMPTED intent and original txHash with 0 sign/broadcast calls', async () => {
+    const { IntentStore } = await import('../src/testnet/intentStore.js');
+    const store = new IntentStore(dbPath);
+    store.createIntent({
+      intentId: 'intent-live-503',
+      amountHbar: '0.1',
+      recipient: '0.0.11745810',
+      feeLimitHbar: '2.5',
+      expiryMs: BASE_NOW_MS + 3_600_000,
+      nowMs: BASE_NOW_MS,
+      route: {
+        environment: 'testnet',
+        chainId: 296,
+        venue: 'saucerswap',
+        version: 'v1',
+        operation: 'swap',
+        routerAddress: '0x0000000000000000000000000000000000004b40',
+        inputToken: '0x0000000000000000000000000000000000003ad2',
+        outputToken: '0x0000000000000000000000000000000000120f46',
+        recipient: '0.0.11745810',
+      },
+    });
+    const deadTxHash =
+      '0xdead000000000000000000000000000000000000000000000000000000000000';
+    store.tryClaimExecution('intent-live-503', {
+      mode: 'LIVE',
+      minOutUnits: '5462335',
+      beforeSauceUnits: '11131395',
+      nowMs: BASE_NOW_MS + 100,
+    });
+    store.markExecutionSignedNotSent({
+      intentId: 'intent-live-503',
+      txHash: deadTxHash,
+      nonce: 2,
+      nowMs: BASE_NOW_MS + 200,
+    });
+    store.markExecutionBroadcastAttempted({
+      intentId: 'intent-live-503',
+      nowMs: BASE_NOW_MS + 300,
+    });
+    store.close();
+
+    const http503Fetch: typeof fetch = async () =>
+      new Response('Service Unavailable', {
+        status: 503,
+        statusText: 'Service Unavailable',
+      });
+
+    const res = await runIntentOperatorCli({
+      argv: ['fetch-network', '--intent-id', 'intent-live-503'],
+      dbPath,
+      fetchImpl: http503Fetch,
+      nowMs: BASE_NOW_MS + 1000,
+    });
+
+    assert.equal(res.fetchOk, false);
+    assert.equal(res.executionPreserved, true);
+    assert.equal(res.executionState, 'BROADCAST_ATTEMPTED');
+    assert.equal(res.executionMode, 'LIVE');
+    assert.equal(res.txHash, deadTxHash);
+    assert.notEqual(res.state, 'CONFIRMED');
+    assert.equal(res.signingCalls, 0);
+    assert.equal(res.broadcastCalls, 0);
+
+    const verifyStore = new IntentStore(dbPath);
+    const saved = verifyStore.getIntent('intent-live-503');
+    verifyStore.close();
+    assert.equal(saved?.executionState, 'BROADCAST_ATTEMPTED');
+    assert.equal(saved?.executionMode, 'LIVE');
+    assert.equal(saved?.txHash, deadTxHash);
+    assert.notEqual(saved?.state, 'CONFIRMED');
+  });
+
+  it('live restart with UNKNOWN receipt preserves original txHash and BROADCAST_PENDING with 0 new sign/broadcast calls', async () => {
+    const { IntentStore } = await import('../src/testnet/intentStore.js');
+    const store = new IntentStore(dbPath);
+    store.createIntent({
+      intentId: 'intent-live-pending',
+      amountHbar: '0.1',
+      recipient: '0.0.11745810',
+      feeLimitHbar: '2.5',
+      expiryMs: BASE_NOW_MS + 3_600_000,
+      nowMs: BASE_NOW_MS,
+      route: {
+        environment: 'testnet',
+        chainId: 296,
+        venue: 'saucerswap',
+        version: 'v1',
+        operation: 'swap',
+        routerAddress: '0x0000000000000000000000000000000000004b40',
+        inputToken: '0x0000000000000000000000000000000000003ad2',
+        outputToken: '0x0000000000000000000000000000000000120f46',
+        recipient: '0.0.11745810',
+      },
+    });
+    const beefTxHash =
+      '0xbeef000000000000000000000000000000000000000000000000000000000000';
+    store.tryClaimExecution('intent-live-pending', {
+      mode: 'LIVE',
+      minOutUnits: '5462335',
+      beforeSauceUnits: '11131395',
+      nowMs: BASE_NOW_MS + 100,
+    });
+    store.markExecutionSignedNotSent({
+      intentId: 'intent-live-pending',
+      txHash: beefTxHash,
+      nonce: 2,
+      nowMs: BASE_NOW_MS + 200,
+    });
+    store.markExecutionBroadcastAttempted({
+      intentId: 'intent-live-pending',
+      nowMs: BASE_NOW_MS + 300,
+    });
+    store.close();
+
+    let liveSignCalls = 0;
+    let liveBroadcastCalls = 0;
+    let reconciledHash = '';
+    let reconciledBeforeSauce: string | undefined;
+
+    const res = await runIntentOperatorCli({
+      argv: [
+        'reevaluate',
+        '--intent-id',
+        'intent-live-pending',
+        '--live-testnet',
+        '--confirm-supervised-execution',
+        '--fee-ceiling-hbar',
+        '2.5',
+      ],
+      dbPath,
+      nowMs: BASE_NOW_MS + 2000,
+      liveSigner: {
+        async signSwap() {
+          liveSignCalls += 1;
+          throw new Error('Must never sign on restart reconciliation');
+        },
+      },
+      liveSubmitter: {
+        async broadcast() {
+          liveBroadcastCalls += 1;
+          throw new Error('Must never broadcast on restart reconciliation');
+        },
+        async reconcile(txHash, expectedBeforeSauceUnits) {
+          reconciledHash = txHash;
+          reconciledBeforeSauce = expectedBeforeSauceUnits;
+          return { status: 'PENDING' };
+        },
+      },
+    });
+
+    assert.equal(res.status, 'RECONCILIATION_PENDING');
+    assert.equal(res.txHash, beefTxHash);
+    assert.equal(res.executionState, 'BROADCAST_PENDING');
+    assert.notEqual(res.state, 'CONFIRMED');
+    assert.equal(reconciledHash, beefTxHash);
+    assert.equal(reconciledBeforeSauce, '11131395');
+    assert.equal(liveSignCalls, 0);
+    assert.equal(liveBroadcastCalls, 0);
+    assert.equal(res.signingCalls, 0);
+    assert.equal(res.broadcastCalls, 0);
+  });
 });
