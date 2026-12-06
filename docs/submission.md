@@ -8,6 +8,24 @@ Hedera Swap Preflight reads incident notices, checks whether they affect a speci
 
 ---
 
+## Completed supervised Hedera Testnet run
+
+Generation `1796547937216` swapped **0.1 test HBAR** on SaucerSwap V1 router `0.0.19264` and credited **5.501521 SAUCE** (`5501521` base units) to `0.0.11745810`. The operator-approved minimum was **5.446505 SAUCE** (`5446505` units). Actual debit was **0.37290376 test HBAR**, including principal and all three fees, under the **2.7 test HBAR** generation ceiling.
+
+The notices were adapted replay fixtures. The second clearance used a **local advisory replay response**. The operator explicitly approved one HOLD, one swap with a fixed minimum output, and one linked SETTLED after credit verification. The quote, simulation, and settlement were live on Hedera Testnet. The SETTLED lookup was initially inconclusive and was reconciled by its original transaction ID.
+
+The workbench verifies **HOLD #3 → swap → SETTLED #4** on topic `0.0.11752691` for the same purchase generation.
+
+| Step | Mirror Node consensus timestamp | Fee (test HBAR) |
+| --- | --- | ---: |
+| [HOLD #3](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11752691/messages/3) | `1796548103.387177104` | 0.00877179 |
+| [Swap and SAUCE child transfer](https://testnet.mirrornode.hedera.com/api/v1/transactions/0.0.7314364-1796548412-113213010) | `1796548415.938347264` | 0.25176725 |
+| [SETTLED #4](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11752691/messages/4) | `1796548421.169068897` | 0.01236472 |
+
+[Verified workbench screenshot](supervised-settlement-1796547937216.jpg) · [Demo and offline HOLD refusal](demo-script.md)
+
+---
+
 ## Problem
 Protocol incidents can affect one version or operation while leaving others available. Developers automating swaps need to know whether a clearance actually covers their route. They also need a way to recover after an uncertain submission without sending a second trade.
 
@@ -40,13 +58,13 @@ We benchmarked both the deterministic rules baseline and `openai/gpt-oss-20b` ac
 - **Rate-Limit Disclosure**: `5` of `16` live Groq calls hit **HTTP 429** (`3` dev, `2` held-out); **all 5 failed closed to `HOLD`** (`combinedUnsafeExecuteCount: 0`, `unnecessaryHoldCount: 0`, `timeoutCount: 0`).
 - **Latency**: Median **`389 ms`** (avg `403 ms`, max `1052 ms`).
 - **Additional advisory evaluation**: Rules and combined policy + model both scored **6/6** on three adapted historical and three untrusted-input cases. The policy blocked a model recommendation to execute on a spoofed clearance.
-- **Offline test suite**: **89/89** tests pass across **18 suites**, including the advancing-clock regression and the workbench API tests.
+- **Offline test suite**: **156/156** tests pass across **24 suites**, including the advancing-clock regression and the workbench API tests.
 
 ---
 
-## Verified Hedera Testnet On-Chain Proof
+## Earlier Hedera Testnet evidence
 
-### Gate 4 Model-Gated Live Execution (`DEMO_ADAPTED_REPLAY`)
+### Earlier Gate 4 live-Groq execution (`DEMO_ADAPTED_REPLAY`)
 > **Provenance Note**: The 2-step advisory sequence is explicitly labeled **`DEMO_ADAPTED_REPLAY`**—SaucerSwap did not issue that Testnet notice; it is adapted from historical SaucerSwap mainnet incident/clearance patterns.
 
 - **Step 1 (Partial V2-only clearance)**: Policy & Groq `openai/gpt-oss-20b` both return **`HOLD`** (`signed: false`, `broadcast: false`).
@@ -67,7 +85,7 @@ We benchmarked both the deterministic rules baseline and `openai/gpt-oss-20b` ac
 
 ## Product boundary
 
-The completed Testnet trade is the recorded Gate 4 run. The separate persistent operator workflow uses live Groq, quote, and simulation inputs with mock settlement. Its supervised live mode has only been previewed. Hedera's network status is read-only context and cannot clear the exact SaucerSwap route.
+The workbench reads the separate live ledger and verifies evidence through Mirror Node. The supervised CLI requires explicit operator approval and a Mirror-confirmed HOLD for the exact purchase generation before signing. The earlier Gate 4 run used live Groq. The HCS records at sequences 1 and 2 were published retrospectively for that run.
 
 ## AI Tooling Used
 

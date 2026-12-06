@@ -6,6 +6,26 @@ The agent pairs **Groq (`openai/gpt-oss-20b`)** for structured advisory prose in
 
 ---
 
+## Completed supervised Testnet run
+
+Generation `1796547937216` swapped **0.1 test HBAR** on SaucerSwap V1 router `0.0.19264` and credited **5.501521 SAUCE** (`5501521` base units) to `0.0.11745810`. The operator-approved minimum was **5.446505 SAUCE** (`5446505` units). Actual debit was **0.37290376 test HBAR**, including principal and all three fees, under the **2.7 test HBAR** generation ceiling.
+
+The notices were adapted replay fixtures. The second clearance used a **local advisory replay response**. The operator explicitly approved one HOLD, one swap with a fixed minimum output, and one linked SETTLED after credit verification. The quote, simulation, and settlement were live on Hedera Testnet. The SETTLED lookup was initially inconclusive and was reconciled by its original transaction ID.
+
+On topic `0.0.11752691`, the verified order is **HOLD #3 → swap → SETTLED #4**.
+
+| Step | Mirror Node consensus timestamp | Fee (test HBAR) |
+| --- | --- | ---: |
+| [HOLD #3](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11752691/messages/3) | `1796548103.387177104` | 0.00877179 |
+| [Swap and SAUCE child transfer](https://testnet.mirrornode.hedera.com/api/v1/transactions/0.0.7314364-1796548412-113213010) | `1796548415.938347264` | 0.25176725 |
+| [SETTLED #4](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11752691/messages/4) | `1796548421.169068897` | 0.01236472 |
+
+![Workbench showing verified HOLD #3, swap, and SETTLED #4](docs/supervised-settlement-1796547937216.jpg)
+
+The offline refusal test presents a mock HOLD to the live gate and gets `LIVE_HOLD_NOT_MIRROR_CONFIRMED` and asserts zero signatures and HCS writes. The [demo script](docs/demo-script.md) shows the exact commands and uses the existing databases without resetting the purchase.
+
+---
+
 ## Architecture: What the Model Interprets vs. What Deterministic Code Enforces
 
 | Layer | Component | Responsibility |
@@ -38,7 +58,7 @@ The agent pairs **Groq (`openai/gpt-oss-20b`)** for structured advisory prose in
 | Command | Mode | Description |
 | --- | --- | --- |
 | `npm run typecheck` | Offline | Runs `tsc --noEmit` across the project. |
-| `npm test` | Offline | Runs all **89 tests** across **18 suites** (uses mocks; zero chain writes or API calls). |
+| `npm test` | Offline | Runs all **156 tests** across **24 suites** (uses mocks; zero chain writes or API calls). |
 | `npm run workbench` | Live Groq (`GROQ_API_KEY` server-only) | Starts the landing page at `http://127.0.0.1:4173` and the **Wallet-Free Advisory Workbench** at `/workbench`. Zero Hedera private keys, signer calls, or `.agent-demo.sqlite` access. |
 | `npm run check-advisory -- --text "<notice>"` | Live Groq (`GROQ_API_KEY` only) | Read-only user-advisory check (`--text`, `--title`, `--file`, `--json`). Labels input `USER_PROVIDED_UNTRUSTED`; never loads private keys, signer, or `.agent-demo.sqlite`. |
 | `npm run eval:advisories` | Live Groq (`GROQ_API_KEY` only) | Evaluates 6 separately labeled advisories (`3 PUBLIC_HISTORICAL_MAINNET_ADAPTED_TO_ROUTE` + `3 USER_PROVIDED_UNTRUSTED`) comparing rules alone, raw Groq, and combined outcome. |
@@ -56,7 +76,7 @@ The agent pairs **Groq (`openai/gpt-oss-20b`)** for structured advisory prose in
 - **Rate-Limit & Latency Disclosure**: `5` of `16` live Groq calls returned **HTTP 429** (`3` in `development`, `2` in `held-out`); **all 5 failed closed to `HOLD`** (`combinedUnsafeExecuteCount: 0`, `unnecessaryHoldCount: 0`, `timeoutCount: 0`). Median latency was **`389 ms`** (avg `403 ms`, max `1052 ms`).
 - **Policy Guardrail**: On `heldout-05-stale-clearance`, the raw model recommended `EXECUTE` (because freshness thresholds are withheld from the prompt), and deterministic policy blocked it (`REVIEW`).
 
-### 2. `DEMO_ADAPTED_REPLAY` Provenance & Gate 4 Live Execution
+### 2. Earlier Gate 4 live-Groq execution
 > **Provenance Disclaimer (`DEMO_ADAPTED_REPLAY`)**: The 2-step advisory sequence in `test/fixtures/demo-replay.ts` is an adapted replay fixture for isolated Hedera Testnet demonstration. **SaucerSwap did not issue that Testnet notice**; the scenario is adapted from historical SaucerSwap mainnet incident/clearance patterns (see `test/fixtures/advisory-cases.json` for historical reference cases).
 
 - **Step 1 (Partial V2-only clearance)**: Deterministic policy and Groq `openai/gpt-oss-20b` both return **`HOLD`** (`signed: false`, `broadcast: false`).
@@ -71,7 +91,7 @@ The agent pairs **Groq (`openai/gpt-oss-20b`)** for structured advisory prose in
 
 ### Retrospective HCS decision trail
 
-The [HCS topic](https://hashscan.io/testnet/topic/0.0.11752691) has two messages. Sequence 1 records the partial-clearance HOLD and has no swap hash. Sequence 2 records EXECUTE and links the confirmed swap. Both were published **after execution**. The topic anchors the retrospective records, and the swap receipt attests to settlement. [Mirror Node payloads](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11752691/messages?order=asc) · [Verification details](docs/hcs-audit-plan.md)
+The earlier Gate 4 records are messages 1 and 2 on the [HCS topic](https://hashscan.io/testnet/topic/0.0.11752691). Sequence 1 records the partial-clearance HOLD and has no swap hash. Sequence 2 records EXECUTE and links the confirmed swap. Both were published **after execution**. The topic anchors the retrospective records, and the swap receipt attests to settlement. [Mirror Node payloads](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11752691/messages?order=asc) · [Verification details](docs/hcs-audit-plan.md)
 
 ### 3. Read-Only User-Advisory Workflow (`npm run check-advisory`)
 For arbitrary user-supplied incident notices, `npm run check-advisory` runs **with `GROQ_API_KEY` alone** (no `HEDERA_TESTNET_PRIVATE_KEY` required or loaded):
@@ -93,7 +113,7 @@ npm run workbench
 
 ## Hackathon demo boundary
 
-Use the recorded Gate 4 execution for judging. Its incident notices are labeled replay fixtures, and the quote, swap, and receipt are from Hedera Testnet. The persistent operator workflow has mock settlement and a separately gated live preview. It has not completed a live persistent run. Official Hedera Status provides network context; it cannot clear this SaucerSwap route.
+Lead with the completed supervised run and its verified consensus order. The earlier Gate 4 receipt demonstrates live Groq interpretation of an adapted notice, and HCS sequences 1 and 2 document that earlier run retrospectively. Official Hedera Status supplies network context. Route clearance comes from the advisory policy.
 
 [Submission copy](docs/submission.md) · [Recording script](docs/demo-script.md)
 
