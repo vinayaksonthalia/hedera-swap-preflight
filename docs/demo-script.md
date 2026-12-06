@@ -1,24 +1,21 @@
 # Hedera Swap Preflight demo
 
-Lead with the completed supervised Testnet run for generation `1796547937216`. The walkthrough uses the saved purchase and ledger, plus an offline refusal test in temporary databases.
+Lead with the recorded supervised Testnet run for generation `1796547937216`. The walkthrough works from a clean clone with public Mirror Node access. A wallet, Groq key, `.env`, and private SQLite databases are unnecessary.
 
-## 1. Open the saved run
+## 1. Verify the recorded run
 
-From the repository root, with dependencies installed:
+From the repository root:
 
 ```sh
-test -f .workbench-hold-preview-cdd0583.sqlite &&
-test -f .supervised-testnet.sqlite &&
-NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem ./node_modules/.bin/tsx -e '
-import { createWorkbenchServer } from "./src/web/server.ts";
-createWorkbenchServer({
-  workbenchDbPath: ".workbench-hold-preview-cdd0583.sqlite",
-  liveLedgerPath: ".supervised-testnet.sqlite",
-}).listen(4173, "127.0.0.1");
-'
+npm ci
+npm run workbench
 ```
 
-Open `http://127.0.0.1:4173/workbench`. Scroll to **Live Testnet settlement evidence** and click **Refresh evidence**. Point out generation `1796547937216` and the three **Verified** labels. Leave the purchase and advisory controls untouched. If the workbench shows an expired preflight, explain that the quote was time-limited and the panel below records the completed run. Use the [captured workbench view](supervised-settlement-1796547937216.jpg) if the original local databases or Mirror Node are unavailable.
+1. Open `http://127.0.0.1:4173/workbench` and click **Supervised run** in the navigation.
+2. In **Recorded supervised Testnet run**, click **Verify supervised run**.
+3. Point out generation `1796547937216` and the three **Verified** labels. Follow **Topic message #3**, **Swap transaction and child transfers**, and **Topic message #4** for the public records. Leave the current purchase controls untouched.
+
+If Mirror Node is unavailable, use the [captured evidence view](supervised-settlement-1796547937216.jpg) from the earlier live-ledger view of the same run.
 
 ## 2. Walk the audience through consensus order and amounts
 
@@ -44,4 +41,4 @@ Show the passing test, then point to the assertion for `LIVE_HOLD_NOT_MIRROR_CON
 
 ## 4. Point out the earlier Gate 4 run
 
-Use the **Recorded Testnet receipt** panel for the earlier live-Groq run, which credited **5.554399 SAUCE**. Its HCS records were published retrospectively at sequences **1 and 2**. The workbench has a separate **Live Testnet settlement evidence** panel for the supervised run. Finish on the three verified stages. [Earlier Gate 4 receipt](https://hashscan.io/testnet/transaction/0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb) · [Retrospective HCS evidence](hcs-audit-plan.md)
+Use the **Recorded Testnet receipt** panel for the earlier live-Groq run, which credited **5.554399 SAUCE**. Its HCS records were published retrospectively at sequences **1 and 2**. The workbench has a separate **Recorded supervised Testnet run** panel for the completed supervised run. Finish on the three verified stages. [Earlier Gate 4 receipt](https://hashscan.io/testnet/transaction/0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb) · [Retrospective HCS evidence](hcs-audit-plan.md)

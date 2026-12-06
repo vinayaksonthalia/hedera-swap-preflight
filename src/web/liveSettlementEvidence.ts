@@ -5,6 +5,7 @@ import { SAUCERSWAP_V1_ROUTER } from '../preflight/constants.js';
 import {
   auditEventKey, parseConsensusTimestampNs, sha256Hex, SUPERVISED_PAYER_ACCOUNT_ID, SUPERVISED_TOPIC_ID,
 } from '../testnet/supervisedSettlement.js';
+import { RECORDED_SUPERVISED_RUN } from './recordedSupervisedRun.js';
 import { fetchMirrorJson, MIRROR_NODE_BASE_URL, type CheckStatus, type FetchLike } from './receiptVerifier.js';
 
 type Audit = {
@@ -13,7 +14,7 @@ type Audit = {
   tx_id: string | null;
   sequence_number: number | null;
   consensus_timestamp: string | null;
-  payload_json: string;
+  payload_json?: string;
   payload_sha256: string;
   evidence_digest: string;
 };
@@ -38,7 +39,6 @@ interface EvidenceStage {
 const hashPattern = /^0x[a-f0-9]{64}$/i;
 const timestampPattern = /^\d+\.\d{1,9}$/;
 const payer = SUPERVISED_PAYER_ACCOUNT_ID;
-const topic = SUPERVISED_TOPIC_ID;
 const mirrorLink = (label: string, path: string): EvidenceLink => ({ label, url: MIRROR_NODE_BASE_URL + path });
 
 function stage(status: EvidenceStage['status'], detail: string, fields?: Partial<EvidenceStage>): EvidenceStage {
@@ -68,9 +68,9 @@ function readLedger(path: string, intentId: string, purchaseCreatedAtMs: number)
   }
 }
 
-function payloadFor(record: Audit): Record<string, unknown> | null {
+function parsePayload(json: string): Record<string, unknown> | null {
   try {
-    const value = JSON.parse(record.payload_json);
+    const value = JSON.parse(json);
     return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
   } catch {
     return null;
@@ -99,6 +99,21 @@ export async function verifyLiveSettlementEvidence(options: {
     return { ...identity, hold: unavailable, swap: unavailable, settled: unavailable };
   }
 
+  return verifySettlementReferences({ ...options, purchaseCreatedAtMs, topicId: SUPERVISED_TOPIC_ID }, ledger);
+}
+
+export function verifyRecordedSupervisedRun(options?: { fetchImpl?: FetchLike; timeoutMs?: number }) {
+  const { intentId, purchaseCreatedAtMs, topicId, hold, swap, settled, approval } = RECORDED_SUPERVISED_RUN;
+  return verifySettlementReferences({ ...options, intentId, purchaseCreatedAtMs, topicId }, { hold, swap, settled, approval });
+}
+
+async function verifySettlementReferences(
+  options: { intentId: string; purchaseCreatedAtMs: number; topicId: string; fetchImpl?: FetchLike; timeoutMs?: number },
+  ledger: ReturnType<typeof readLedger>,
+) {
+  const { intentId, purchaseCreatedAtMs, topicId: topic } = options;
+  const pending = (label: string) => stage('PENDING', `Waiting for a live ${label} record for this purchase.`);
+  const verifiedPayloads = new Map<Audit['phase'], Record<string, unknown>>();
   const readMirror = <T>(path: string) =>
     fetchMirrorJson<T>(MIRROR_NODE_BASE_URL + path, options.fetchImpl ?? fetch, options.timeoutMs ?? 8_000);
 
@@ -109,23 +124,18 @@ export async function verifyLiveSettlementEvidence(options: {
     const txPath = txId ? '/transactions/' + txId : null;
     const timestamp = record.consensus_timestamp;
     const seq = record.sequence_number;
-    const payload = payloadFor(record);
+    const localPayload = record.payload_json === undefined ? null : parsePayload(record.payload_json);
     const expectedProvenance = phase === 'HOLD' ? 'DEMO_ADAPTED_REPLAY' : 'OPERATOR_REVIEWED_ADAPTED_REPLAY';
     const messagePath = Number.isSafeInteger(seq) && seq! > 0 ? `/topics/${topic}/messages/${seq}` : null;
     const links = [
       ...(messagePath ? [mirrorLink('Topic message #' + seq, messagePath)] : []),
       ...(txPath ? [mirrorLink('HCS transaction', txPath)] : []),
     ];
-    const fields = { links, consensusTimestamp: timestamp, provenance: payload?.provenance === expectedProvenance ? expectedProvenance : null };
+    const fields = { links, consensusTimestamp: timestamp, provenance: localPayload?.provenance === expectedProvenance ? expectedProvenance : null };
     if (record.state !== 'CONFIRMED') return stage('PENDING', `${phase} awaits reconciliation.`, fields);
     if (!txPath || !messagePath || !timestamp || !timestampPattern.test(timestamp) ||
-      payload?.recordType !== 'SUPERVISED_AUDIT_RECORD' || payload.phase !== phase ||
-      payload.provenance !== expectedProvenance || payload.intentId !== intentId ||
-      payload.purchaseCreatedAtMs !== purchaseCreatedAtMs || payload.topicId !== topic ||
-      payload.payer !== payer || payload.evidenceDigest !== record.evidence_digest ||
-      sha256Hex(record.payload_json) !== record.payload_sha256 ||
-      (phase === 'HOLD' && (payload.txHash !== null || !Number.isSafeInteger(payload.holdStateVersion)))) {
-      return stage('MISMATCH', `${phase} ledger identity or payload does not match this purchase.`, fields);
+      (record.payload_json !== undefined && sha256Hex(record.payload_json) !== record.payload_sha256)) {
+      return stage('MISMATCH', `${phase} evidence reference is invalid.`, fields);
     }
     const [tx, message] = await Promise.all([
       readMirror<{ transactions?: {
@@ -140,9 +150,20 @@ export async function verifyLiveSettlementEvidence(options: {
     if (!match || message.data?.topic_id !== topic || message.data.sequence_number !== seq ||
       message.data.consensus_timestamp !== timestamp || typeof message.data.message !== 'string' ||
       sha256Hex(Buffer.from(message.data.message, 'base64')) !== record.payload_sha256) {
-      return stage('MISMATCH', `${phase} Mirror Node transaction or message differs from the ledger.`, fields);
+      return stage('MISMATCH', `${phase} Mirror Node transaction or message differs from the evidence reference.`, fields);
     }
-    return stage('MATCH', `Mirror Node verified ${phase} at topic sequence #${seq}.`, fields);
+    const payload = parsePayload(Buffer.from(message.data.message, 'base64').toString('utf8'));
+    if (payload?.recordType !== 'SUPERVISED_AUDIT_RECORD' || payload.phase !== phase ||
+      payload.provenance !== expectedProvenance || payload.intentId !== intentId ||
+      payload.purchaseCreatedAtMs !== purchaseCreatedAtMs || payload.topicId !== topic ||
+      payload.payer !== payer || payload.evidenceDigest !== record.evidence_digest ||
+      (phase === 'HOLD' && (payload.txHash !== null || !Number.isSafeInteger(payload.holdStateVersion)))) {
+      return stage('MISMATCH', `${phase} payload identity does not match this purchase.`, fields);
+    }
+    verifiedPayloads.set(phase, payload);
+    return stage('MATCH', `Mirror Node verified ${phase} at topic sequence #${seq}.`, {
+      ...fields, provenance: expectedProvenance,
+    });
   }
 
   async function verifySwap(record: Swap | undefined): Promise<EvidenceStage> {
@@ -181,7 +202,7 @@ export async function verifyLiveSettlementEvidence(options: {
     if (!family.ok || !family.data?.transactions?.length) return stage('UNAVAILABLE', 'Swap child transfers are unavailable on Mirror Node.', fields);
     const credit = creditFromSwapFamily(family.data?.transactions ?? [], tx.transaction_id, timestamp, payer);
     if (credit?.toString() !== record.credited_sauce_units) {
-      return stage('MISMATCH', 'Transaction-specific SAUCE credit differs from the ledger.', fields);
+      return stage('MISMATCH', 'Transaction-specific SAUCE credit differs from the evidence reference.', fields);
     }
     return stage('MATCH', `Mirror Node verified ${credit} SAUCE base units credited to ${payer}.`, fields);
   }
@@ -192,8 +213,8 @@ export async function verifyLiveSettlementEvidence(options: {
   let settled = settledMessage;
   if (settled.status === 'MATCH') {
     const fields = { links: settled.links, provenance: settled.provenance, consensusTimestamp: settled.consensusTimestamp };
-    const payload = payloadFor(ledger.settled!);
-    const holdPayload = ledger.hold && payloadFor(ledger.hold);
+    const payload = verifiedPayloads.get('SETTLED');
+    const holdPayload = verifiedPayloads.get('HOLD');
     const { approval } = ledger;
     if ((ledger.hold && (payload?.holdPayloadSha256 !== ledger.hold.payload_sha256 ||
       payload.holdSequenceNumber !== ledger.hold.sequence_number || payload.evidenceDigest !== ledger.hold.evidence_digest)) ||
@@ -221,5 +242,5 @@ export async function verifyLiveSettlementEvidence(options: {
       }
     }
   }
-  return { ...identity, hold, swap, settled };
+  return { intentId, purchaseCreatedAtMs, hold, swap, settled };
 }

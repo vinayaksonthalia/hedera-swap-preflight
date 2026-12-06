@@ -108,6 +108,7 @@
   <header>
     <nav class="shell site-bar" aria-label="Main navigation">
       <a class="brand" href="/"><span class="mark" aria-hidden="true">ℏ</span> Hedera Swap Preflight</a>
+      <a class="nav-link" href="#recorded-supervised-run">Supervised run <span aria-hidden="true">↓</span></a>
       <a class="nav-link" href="#recorded-receipt">Recorded receipt <span aria-hidden="true">↓</span></a>
     </nav>
   </header>
@@ -159,6 +160,20 @@
         <section id="check-evidence" aria-label="Check evidence" hidden>
           <div id="evidence-body" class="evidence-body"></div>
         </section>
+      </section>
+
+      <section id="recorded-supervised-run" class="receipt card" aria-labelledby="recorded-supervised-heading" tabindex="-1">
+        <div class="section-head">
+          <h2 id="recorded-supervised-heading">Recorded supervised Testnet run</h2>
+          <button id="verify-supervised-run" class="secondary" type="button">Verify supervised run</button>
+        </div>
+        <p class="receipt-note">Operator-approved swap using adapted advisory replay.</p>
+        <p id="recorded-supervised-generation" class="receipt-note" role="status"></p>
+        <dl class="live-stages" aria-label="Recorded supervised settlement consensus order">
+          <div class="live-stage"><dt>HOLD</dt><dd id="recorded-supervised-hold">Awaiting verification</dd></div>
+          <div class="live-stage"><dt>Swap</dt><dd id="recorded-supervised-swap">Awaiting verification</dd></div>
+          <div class="live-stage"><dt>SETTLED</dt><dd id="recorded-supervised-settled">Awaiting verification</dd></div>
+        </dl>
       </section>
 
       <section id="recorded-receipt" class="receipt card" aria-labelledby="receipt-heading" tabindex="-1">
@@ -588,19 +603,56 @@
     retryBtn.addEventListener('click', () => runEvaluation());
     simFailBtn.addEventListener('click', () => { runEvaluation(true); byId('status-panel').scrollIntoView({ block: 'nearest' }); });
 
+    const settlementPhases = ['hold', 'swap', 'settled'];
+    function renderSettlementStages(prefix, evidence) {
+      const labels = { MATCH: 'Verified', MISMATCH: 'Mismatch', UNAVAILABLE: 'Unavailable', PENDING: 'Pending' };
+      for (const phase of settlementPhases) {
+        const stage = evidence[phase];
+        const row = byId(prefix + '-' + phase);
+        row.replaceChildren();
+        add(row, 'strong', labels[stage.status]);
+        add(row, 'small', stage.detail);
+        if (stage.provenance) add(row, 'small', stage.provenance);
+        if (stage.consensusTimestamp) add(row, 'small', 'Consensus ' + stage.consensusTimestamp);
+        for (const link of stage.links) {
+          const anchor = add(row, 'a', link.label);
+          anchor.href = link.url;
+          anchor.target = '_blank';
+          anchor.rel = 'noopener noreferrer';
+        }
+      }
+    }
+
+    const verifySupervisedButton = byId('verify-supervised-run');
+    verifySupervisedButton.addEventListener('click', async () => {
+      const status = byId('recorded-supervised-generation');
+      verifySupervisedButton.disabled = true;
+      status.textContent = 'Checking Mirror Node evidence…';
+      try {
+        const response = await fetch('/api/recorded-supervised-run', { cache: 'no-store' });
+        if (!response.ok) throw new Error();
+        const evidence = await response.json();
+        renderSettlementStages('recorded-supervised', evidence);
+        status.textContent = evidence.intentId + ' · Generation ' + evidence.purchaseCreatedAtMs;
+      } catch {
+        for (const phase of settlementPhases) byId('recorded-supervised-' + phase).textContent = 'Unavailable';
+        status.textContent = 'Could not check recorded evidence.';
+      } finally {
+        verifySupervisedButton.disabled = false;
+      }
+    });
+
     let liveEvidenceRequest;
     async function loadLiveEvidence(view) {
       liveEvidenceRequest?.abort();
       const controller = new AbortController();
       liveEvidenceRequest = controller;
-      const labels = { MATCH: 'Verified', MISMATCH: 'Mismatch', UNAVAILABLE: 'Unavailable', PENDING: 'Pending' };
-      const phases = ['hold', 'swap', 'settled'];
       const generation = byId('live-evidence-generation');
       const identity = view.purchaseCreatedAtMs === null
         ? 'Waiting for a purchase.'
         : view.intentId + ' · Generation ' + view.purchaseCreatedAtMs;
       generation.textContent = identity;
-      for (const phase of phases) byId('live-' + phase).textContent = 'Pending';
+      for (const phase of settlementPhases) byId('live-' + phase).textContent = 'Pending';
       if (view.purchaseCreatedAtMs === null) return;
       try {
         const response = await fetch('/api/live-settlement-evidence', { signal: controller.signal, cache: 'no-store' });
@@ -611,24 +663,10 @@
           generation.textContent = 'The purchase changed. Refresh evidence to load its generation.';
           return;
         }
-        for (const phase of phases) {
-          const stage = evidence[phase];
-          const row = byId('live-' + phase);
-          row.replaceChildren();
-          add(row, 'strong', labels[stage.status]);
-          add(row, 'small', stage.detail);
-          if (stage.provenance) add(row, 'small', stage.provenance);
-          if (stage.consensusTimestamp) add(row, 'small', 'Consensus ' + stage.consensusTimestamp);
-          for (const link of stage.links) {
-            const anchor = add(row, 'a', link.label);
-            anchor.href = link.url;
-            anchor.target = '_blank';
-            anchor.rel = 'noopener noreferrer';
-          }
-        }
+        renderSettlementStages('live', evidence);
       } catch {
         if (!controller.signal.aborted) {
-          for (const phase of phases) byId('live-' + phase).textContent = 'Unavailable';
+          for (const phase of settlementPhases) byId('live-' + phase).textContent = 'Unavailable';
         }
       }
     }

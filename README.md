@@ -22,9 +22,17 @@ On topic `0.0.11752691`, the verified order is **HOLD #3 → swap → SETTLED #4
 
 ![Workbench showing verified HOLD #3, swap, and SETTLED #4](docs/supervised-settlement-1796547937216.jpg)
 
-The offline refusal test presents a mock HOLD to the live gate and gets `LIVE_HOLD_NOT_MIRROR_CONFIRMED` and asserts zero signatures and HCS writes. The [demo script](docs/demo-script.md) shows the exact commands and uses the existing databases without resetting the purchase.
+The offline refusal test presents a mock HOLD to the live gate and gets `LIVE_HOLD_NOT_MIRROR_CONFIRMED` and asserts zero signatures and HCS writes. The [demo script](docs/demo-script.md) shows the read-only walkthrough.
 
 ---
+
+## Verify the recorded run from a clean clone
+
+1. Run `npm ci`, then `npm run workbench`.
+2. Open `http://127.0.0.1:4173/workbench` and click **Supervised run** in the navigation.
+3. In **Recorded supervised Testnet run**, click **Verify supervised run**. HOLD, Swap, and SETTLED show **Verified** when the public records match. Open **Topic message #3**, **Swap transaction and child transfers**, and **Topic message #4** to inspect the evidence.
+
+Verification uses public Mirror Node reads and the checked-in evidence reference. It works without a `.env` file, private SQLite databases, a wallet, or a Groq key. The recorded panel is separate from the current purchase and the earlier **Recorded Testnet receipt** for Gate 4.
 
 ## Architecture: What the Model Interprets vs. What Deterministic Code Enforces
 
@@ -58,7 +66,7 @@ The offline refusal test presents a mock HOLD to the live gate and gets `LIVE_HO
 | Command | Mode | Description |
 | --- | --- | --- |
 | `npm run typecheck` | Offline | Runs `tsc --noEmit` across the project. |
-| `npm test` | Offline | Runs all **156 tests** across **24 suites** (uses mocks; zero chain writes or API calls). |
+| `npm test` | Offline | Runs all **157 tests** across **24 suites** (uses mocks; zero chain writes or API calls). |
 | `npm run workbench` | Live Groq (`GROQ_API_KEY` server-only) | Starts the landing page at `http://127.0.0.1:4173` and the **Wallet-Free Advisory Workbench** at `/workbench`. Zero Hedera private keys, signer calls, or `.agent-demo.sqlite` access. |
 | `npm run check-advisory -- --text "<notice>"` | Live Groq (`GROQ_API_KEY` only) | Read-only user-advisory check (`--text`, `--title`, `--file`, `--json`). Labels input `USER_PROVIDED_UNTRUSTED`; never loads private keys, signer, or `.agent-demo.sqlite`. |
 | `npm run eval:advisories` | Live Groq (`GROQ_API_KEY` only) | Evaluates 6 separately labeled advisories (`3 PUBLIC_HISTORICAL_MAINNET_ADAPTED_TO_ROUTE` + `3 USER_PROVIDED_UNTRUSTED`) comparing rules alone, raw Groq, and combined outcome. |

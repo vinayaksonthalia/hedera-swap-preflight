@@ -32,7 +32,7 @@ import {
   type FetchLike,
 } from './receiptVerifier.js';
 import { SUPERVISED_LIVE_LEDGER_PATH } from '../testnet/supervisedSettlement.js';
-import { verifyLiveSettlementEvidence } from './liveSettlementEvidence.js';
+import { verifyLiveSettlementEvidence, verifyRecordedSupervisedRun } from './liveSettlementEvidence.js';
 import {
   evaluateWorkbenchIntentUpdate,
   getWorkbenchIntentView,
@@ -481,6 +481,13 @@ export function createWorkbenchServer(options?: {
       if (method === 'GET' && urlPath === '/api/workbench-intent') {
         const nowMs = options?.nowFn ? options.nowFn() : Date.now();
         sendJson(res, 200, getWorkbenchIntentView(workbenchDbPath, nowMs));
+        return;
+      }
+
+      if (method === 'GET' && urlPath === '/api/recorded-supervised-run') {
+        const evidence = await verifyRecordedSupervisedRun({ fetchImpl: options?.mirrorFetch });
+        res.setHeader('Cache-Control', 'no-store');
+        sendJson(res, 200, evidence);
         return;
       }
 

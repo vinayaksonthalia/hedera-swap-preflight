@@ -153,3 +153,79 @@ test('a new purchase does not show or query evidence from an old generation', as
   assert.equal(evidence.swap.links.length, 0);
   assert.deepEqual(calls, []);
 });
+
+test('recorded supervised evidence verifies without a purchase or ledger and rejects altered public payloads', async (t) => {
+  const { RECORDED_SUPERVISED_RUN: reference } = await import('../src/web/recordedSupervisedRun.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'recorded-supervised-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { hold, swap, settled, approval, intentId, purchaseCreatedAtMs, topicId } = reference;
+  const payloads = [
+    buildHoldAuditPayload({
+      intentId, purchaseCreatedAtMs, holdStateVersion: 2, evidenceDigest: hold.evidence_digest,
+      revisions: { 'DEMO-INC-V1-001': 2, 'DEMO-INC-V1-002': 1 },
+      clearedIncidentIds: ['DEMO-INC-V1-001'], activeIncidentIds: ['DEMO-INC-V1-002'],
+    }),
+    buildSettledAuditPayload({
+      intentId, txHash: swap.tx_hash, creditedSauceUnits: swap.credited_sauce_units,
+      swapConsensusTimestamp: swap.swap_consensus_timestamp, evidenceDigest: hold.evidence_digest,
+      holdSequenceNumber: hold.sequence_number, liveReferences: {
+        purchaseCreatedAtMs, holdPayloadSha256: hold.payload_sha256,
+        clearanceEvidenceDigest: approval.evidence_digest, clearanceStateVersion: approval.state_version,
+        minOutUnits: approval.min_out_units,
+      },
+    }),
+  ];
+  const mirror = new Map<string, unknown>();
+  for (const [index, audit] of [hold, settled].entries()) {
+    const json = JSON.stringify(payloads[index]);
+    assert.equal(sha256Hex(json), audit.payload_sha256);
+    const id = audit.tx_id.replace('@', '-').replace(/\.(\d+)$/, '-$1');
+    mirror.set('/transactions/' + id, { transactions: [{
+      transaction_id: id, entity_id: topicId, name: 'CONSENSUSSUBMITMESSAGE', result: 'SUCCESS',
+      consensus_timestamp: audit.consensus_timestamp,
+    }] });
+    mirror.set(`/topics/${topicId}/messages/${audit.sequence_number}`, {
+      topic_id: topicId, sequence_number: audit.sequence_number, consensus_timestamp: audit.consensus_timestamp,
+      message: Buffer.from(json).toString('base64'),
+    });
+  }
+  const ts = swap.swap_consensus_timestamp;
+  const parent = { transaction_id: swapId, name: 'ETHEREUMTRANSACTION', nonce: 0, result: 'SUCCESS', consensus_timestamp: ts };
+  mirror.set('/contracts/results/' + swap.tx_hash, {
+    hash: swap.tx_hash, to: SAUCERSWAP_V1_ROUTER.evmAddress, result: 'SUCCESS', timestamp: ts,
+  });
+  mirror.set('/transactions?timestamp=' + ts, { transactions: [parent] });
+  mirror.set('/transactions/' + swapId, { transactions: [parent, {
+    ...parent, name: 'CRYPTOTRANSFER', nonce: 1, parent_consensus_timestamp: ts,
+    token_transfers: [{ token_id: SAUCE_TOKEN.accountId, account: swap.recipient, amount: Number(swap.credited_sauce_units) }],
+  }] });
+  const server = createWorkbenchServer({
+    workbenchDbPath: path.join(root, 'missing-workbench.sqlite'),
+    liveLedgerPath: path.join(root, 'missing-live.sqlite'),
+    mirrorFetch: async (input, init) => {
+      assert.equal(init?.method, 'GET');
+      const url = String(input);
+      assert.ok(url.startsWith(MIRROR_NODE_BASE_URL));
+      const value = mirror.get(url.slice(MIRROR_NODE_BASE_URL.length));
+      return value ? Response.json(value) : new Response(null, { status: 404 });
+    },
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.close(); });
+  const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+  const read = async (route: string) => {
+    const response = await fetch(base + route);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const evidence = await read('/api/recorded-supervised-run');
+  assert.equal(evidence.purchaseCreatedAtMs, purchaseCreatedAtMs);
+  assert.deepEqual([evidence.hold.status, evidence.swap.status, evidence.settled.status], ['MATCH', 'MATCH', 'MATCH']);
+  assert.equal((await read('/api/live-settlement-evidence')).purchaseCreatedAtMs, null);
+  const holdPath = `/topics/${topicId}/messages/${hold.sequence_number}`;
+  mirror.set(holdPath, { ...(mirror.get(holdPath) as object), message: 'e30=' });
+  const altered = await read('/api/recorded-supervised-run');
+  assert.equal(altered.hold.status, 'MISMATCH');
+  assert.equal(altered.settled.status, 'MISMATCH');
+  assert.deepEqual(fs.readdirSync(root), []);
+});
