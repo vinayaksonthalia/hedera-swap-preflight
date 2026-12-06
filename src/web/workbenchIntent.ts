@@ -79,6 +79,29 @@ export interface ClearedEvidenceEntry {
   citation: string;
 }
 
+export interface MockSettlementSummary {
+  label: 'MOCK_SETTLEMENT (No Testnet write)';
+  holdAudit: {
+    state: string;
+    txId: string | null;
+    sequenceNumber: number | null;
+    consensusTimestamp: string | null;
+  } | null;
+  swap: {
+    state: string;
+    txHash: string | null;
+    recipient: string;
+    creditedSauceUnits: string | null;
+    consensusTimestamp: string | null;
+  } | null;
+  settledAudit: {
+    state: string;
+    txId: string | null;
+    sequenceNumber: number | null;
+    consensusTimestamp: string | null;
+  } | null;
+}
+
 export interface WorkbenchIntentView {
   intentId: string;
   status: WorkbenchIntentStatus;
@@ -94,6 +117,7 @@ export interface WorkbenchIntentView {
   clearedIncidentIds: string[];
   clearedEvidences: ClearedEvidenceEntry[];
   stateVersion: number;
+  mockSettlement?: MockSettlementSummary | null;
   advisoryCleared: boolean;
   clearanceExpiresAtMs: number | null;
   duplicateIgnored?: boolean;
@@ -479,6 +503,7 @@ function toView(
     staleReason?: string | null;
     recoveryAction?: string | null;
     errorReason?: string | null;
+    mockSettlement?: MockSettlementSummary | null;
   },
   nowMs: number = Date.now()
 ): WorkbenchIntentView {
@@ -547,6 +572,7 @@ function toView(
     clearedIncidentIds,
     clearedEvidences,
     stateVersion,
+    mockSettlement: overrides?.mockSettlement ?? null,
     advisoryCleared: ready ? intent.advisoryCleared : false,
     clearanceExpiresAtMs: intent.clearanceExpiresAtMs,
     duplicateIgnored: overrides?.duplicateIgnored,
@@ -675,7 +701,97 @@ export function getWorkbenchIntentView(
     }));
 
     const meta = loadWorkbenchMeta(dbPath, WORKBENCH_INTENT_ID);
-    return toView(intent, timeline, meta, undefined, nowMs);
+
+    let mockSettlement: MockSettlementSummary | null = null;
+    const hasAuditEvents = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='supervised_audit_events'"
+      )
+      .get() as { name?: string } | undefined;
+    const hasSupervisedSwaps = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='supervised_swaps'"
+      )
+      .get() as { name?: string } | undefined;
+
+    if (hasAuditEvents?.name || hasSupervisedSwaps?.name) {
+      const holdRow = hasAuditEvents?.name
+        ? (db
+            .prepare(
+              "SELECT state, tx_id, sequence_number, consensus_timestamp FROM supervised_audit_events WHERE intent_id = ? AND phase = 'HOLD' AND purchase_created_at_ms = ?"
+            )
+            .get(WORKBENCH_INTENT_ID, intent.createdAtMs) as
+            | {
+                state: string;
+                tx_id: string | null;
+                sequence_number: number | null;
+                consensus_timestamp: string | null;
+              }
+            | undefined)
+        : undefined;
+      const settledRow = hasAuditEvents?.name
+        ? (db
+            .prepare(
+              "SELECT state, tx_id, sequence_number, consensus_timestamp FROM supervised_audit_events WHERE intent_id = ? AND phase = 'SETTLED' AND purchase_created_at_ms = ?"
+            )
+            .get(WORKBENCH_INTENT_ID, intent.createdAtMs) as
+            | {
+                state: string;
+                tx_id: string | null;
+                sequence_number: number | null;
+                consensus_timestamp: string | null;
+              }
+            | undefined)
+        : undefined;
+      const swapRow = hasSupervisedSwaps?.name
+        ? (db
+            .prepare(
+              'SELECT state, tx_hash, recipient, credited_sauce_units, swap_consensus_timestamp FROM supervised_swaps WHERE intent_id = ? AND purchase_created_at_ms = ?'
+            )
+            .get(WORKBENCH_INTENT_ID, intent.createdAtMs) as
+            | {
+                state: string;
+                tx_hash: string | null;
+                recipient: string;
+                credited_sauce_units: string | null;
+                swap_consensus_timestamp: string | null;
+              }
+            | undefined)
+        : undefined;
+
+      if (holdRow || swapRow || settledRow) {
+        mockSettlement = {
+          label: 'MOCK_SETTLEMENT (No Testnet write)',
+          holdAudit: holdRow
+            ? {
+                state: holdRow.state,
+                txId: holdRow.tx_id,
+                sequenceNumber: holdRow.sequence_number,
+                consensusTimestamp: holdRow.consensus_timestamp,
+              }
+            : null,
+          swap: swapRow
+            ? {
+                state: swapRow.state,
+                txHash: swapRow.tx_hash,
+                recipient: swapRow.recipient,
+                creditedSauceUnits: swapRow.credited_sauce_units,
+                consensusTimestamp: swapRow.swap_consensus_timestamp,
+              }
+            : null,
+          settledAudit: settledRow
+            ? {
+                state: settledRow.state,
+                txId: settledRow.tx_id,
+                sequenceNumber: settledRow.sequence_number,
+                consensusTimestamp: settledRow.consensus_timestamp,
+              }
+            : null,
+        };
+      }
+    }
+
+    return toView(intent, timeline, meta, { mockSettlement }, nowMs);
   } finally {
     db.close();
   }

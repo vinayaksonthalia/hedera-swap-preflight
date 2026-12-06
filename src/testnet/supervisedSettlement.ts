@@ -25,12 +25,35 @@ export type SupervisedSwapState =
   | 'CONFIRMED'
   | 'FAILED';
 
+export type SupervisedProvenance =
+  | 'DEMO_ADAPTED_REPLAY'
+  | 'OPERATOR_REVIEWED_ADAPTED_REPLAY';
+
+export interface WorkbenchPurchaseSettlementSnapshot {
+  intentId: string;
+  createdAtMs: number;
+  stateVersion: number;
+  state: string;
+  advisoryCleared: boolean;
+  activeIncidentIds: string[];
+  clearedIncidentIds: string[];
+  revisions: Record<string, number>;
+  evidenceDigest: string;
+  quoteQuotedAtMs: number | null;
+  maxQuoteAgeMs: number | null;
+  expiryMs: number;
+  estimatedFeeHbar: string | null;
+}
+
 export interface SupervisedApprovalRecord {
   approvalId: string;
   intentId: string;
   revisions: Record<string, number>;
   quoteExpiryMs: number;
   minOutUnits: string;
+  purchaseCreatedAtMs: number | null;
+  stateVersion: number | null;
+  evidenceDigest: string | null;
   consumed: boolean;
   consumedAtMs: number | null;
 }
@@ -38,6 +61,7 @@ export interface SupervisedApprovalRecord {
 export interface SupervisedAuditEventRecord {
   eventKey: string;
   intentId: string;
+  purchaseCreatedAtMs: number;
   phase: SupervisedAuditPhase;
   state: SupervisedAuditState;
   txId: string | null;
@@ -49,7 +73,9 @@ export interface SupervisedAuditEventRecord {
 }
 
 export interface SupervisedSwapRecord {
+  swapKey: string;
   intentId: string;
+  purchaseCreatedAtMs: number;
   state: SupervisedSwapState;
   txHash: string | null;
   nonce: string | null;
@@ -131,6 +157,23 @@ export function canonicalRevisionsJson(revisions: Record<string, number>): strin
   return JSON.stringify(sorted);
 }
 
+export function auditEventKey(
+  intentId: string,
+  phase: SupervisedAuditPhase,
+  purchaseCreatedAtMs: number = 0
+): string {
+  return purchaseCreatedAtMs > 0
+    ? `${intentId}:${purchaseCreatedAtMs}:${phase}`
+    : `${intentId}:${phase}`;
+}
+
+export function swapRecordKey(
+  intentId: string,
+  purchaseCreatedAtMs: number = 0
+): string {
+  return `${intentId}:${purchaseCreatedAtMs}`;
+}
+
 export function sha256Hex(text: string): string {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 }
@@ -156,10 +199,12 @@ export function buildHoldAuditPayload(params: {
   clearedIncidentIds: string[];
   activeIncidentIds: string[];
   evidenceDigest: string;
+  provenance?: SupervisedProvenance;
 }): Record<string, unknown> {
   return {
     recordType: 'SUPERVISED_AUDIT_RECORD',
     phase: 'HOLD',
+    provenance: params.provenance ?? 'DEMO_ADAPTED_REPLAY',
     intentId: params.intentId,
     topicId: SUPERVISED_TOPIC_ID,
     payer: SUPERVISED_PAYER_ACCOUNT_ID,
@@ -178,10 +223,12 @@ export function buildSettledAuditPayload(params: {
   swapConsensusTimestamp: string;
   evidenceDigest: string;
   holdSequenceNumber: number | null;
+  provenance?: SupervisedProvenance;
 }): Record<string, unknown> {
   return {
     recordType: 'SUPERVISED_AUDIT_RECORD',
     phase: 'SETTLED',
+    provenance: params.provenance ?? 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
     intentId: params.intentId,
     topicId: SUPERVISED_TOPIC_ID,
     payer: SUPERVISED_PAYER_ACCOUNT_ID,
@@ -191,6 +238,93 @@ export function buildSettledAuditPayload(params: {
     evidenceDigest: params.evidenceDigest,
     holdSequenceNumber: params.holdSequenceNumber,
   };
+}
+
+export function loadWorkbenchPurchaseForSettlement(
+  dbPath: string,
+  intentId: string = SUPERVISED_DEFAULT_INTENT_ID
+): WorkbenchPurchaseSettlementSnapshot | null {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const intentRow = db
+      .prepare(
+        `SELECT intent_id, created_at_ms, state, advisory_cleared, incident_revisions_json, expiry_ms
+         FROM intents WHERE intent_id = ?`
+      )
+      .get(intentId) as
+      | {
+          intent_id: string;
+          created_at_ms: number;
+          state: string;
+          advisory_cleared: number;
+          incident_revisions_json?: string;
+          expiry_ms: number;
+        }
+      | undefined;
+    if (!intentRow) return null;
+
+    const metaRow = db
+      .prepare(
+        `SELECT state_version, active_incident_ids_json, cleared_incident_ids_json,
+                cleared_evidences_json, evidence_text, quote_quoted_at_ms, max_quote_age_ms,
+                estimated_fee_hbar
+         FROM workbench_intent_meta WHERE intent_id = ?`
+      )
+      .get(intentId) as
+      | {
+          state_version?: number;
+          active_incident_ids_json?: string | null;
+          cleared_incident_ids_json?: string | null;
+          cleared_evidences_json?: string | null;
+          evidence_text?: string | null;
+          quote_quoted_at_ms?: number | null;
+          max_quote_age_ms?: number | null;
+          estimated_fee_hbar?: string | null;
+        }
+      | undefined;
+
+    const parseList = (raw?: string | null): string[] => {
+      if (!raw) return [];
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        return Array.isArray(parsed)
+          ? parsed.filter((x): x is string => typeof x === 'string')
+          : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const revisions = intentRow.incident_revisions_json
+      ? (JSON.parse(intentRow.incident_revisions_json) as Record<string, number>)
+      : {};
+    const activeIncidentIds = parseList(metaRow?.active_incident_ids_json);
+    const clearedIncidentIds = parseList(metaRow?.cleared_incident_ids_json);
+    const evidenceDigest = sha256Hex(
+      JSON.stringify({
+        clearedEvidences: metaRow?.cleared_evidences_json ?? '[]',
+        evidenceText: metaRow?.evidence_text ?? null,
+      })
+    );
+
+    return {
+      intentId: intentRow.intent_id,
+      createdAtMs: intentRow.created_at_ms,
+      stateVersion: metaRow?.state_version ?? 1,
+      state: intentRow.state,
+      advisoryCleared: intentRow.advisory_cleared === 1,
+      activeIncidentIds,
+      clearedIncidentIds,
+      revisions,
+      evidenceDigest,
+      quoteQuotedAtMs: metaRow?.quote_quoted_at_ms ?? null,
+      maxQuoteAgeMs: metaRow?.max_quote_age_ms ?? null,
+      expiryMs: intentRow.expiry_ms,
+      estimatedFeeHbar: metaRow?.estimated_fee_hbar ?? null,
+    };
+  } finally {
+    db.close();
+  }
 }
 
 export class SupervisedSettlementOrchestrator {
@@ -210,6 +344,9 @@ export class SupervisedSettlementOrchestrator {
         revisions_json TEXT NOT NULL,
         quote_expiry_ms INTEGER NOT NULL,
         min_out_units TEXT NOT NULL,
+        purchase_created_at_ms INTEGER,
+        state_version INTEGER,
+        evidence_digest TEXT,
         consumed INTEGER NOT NULL DEFAULT 0 CHECK (consumed IN (0, 1)),
         consumed_at_ms INTEGER
       );
@@ -217,6 +354,7 @@ export class SupervisedSettlementOrchestrator {
       CREATE TABLE IF NOT EXISTS supervised_audit_events (
         event_key TEXT PRIMARY KEY,
         intent_id TEXT NOT NULL,
+        purchase_created_at_ms INTEGER NOT NULL DEFAULT 0,
         phase TEXT NOT NULL CHECK (phase IN ('HOLD', 'SETTLED')),
         state TEXT NOT NULL CHECK (state IN ('NOT_SENT', 'SUBMIT_ATTEMPTED', 'CONFIRMED', 'UNCERTAIN')),
         tx_id TEXT,
@@ -228,7 +366,9 @@ export class SupervisedSettlementOrchestrator {
       );
 
       CREATE TABLE IF NOT EXISTS supervised_swaps (
-        intent_id TEXT PRIMARY KEY,
+        swap_key TEXT PRIMARY KEY,
+        intent_id TEXT NOT NULL,
+        purchase_created_at_ms INTEGER NOT NULL DEFAULT 0,
         state TEXT NOT NULL CHECK (state IN ('NOT_STARTED', 'SIGNED_NOT_SENT', 'WITHHELD_NEWER_HOLD', 'BROADCAST_ATTEMPTED', 'CONFIRMED', 'FAILED')),
         tx_hash TEXT,
         nonce TEXT,
@@ -238,6 +378,58 @@ export class SupervisedSettlementOrchestrator {
         error TEXT
       );
     `);
+    const cols = this.db
+      .prepare('PRAGMA table_info(supervised_approvals)')
+      .all() as Array<{ name: string }>;
+    const colNames = new Set(cols.map((c) => c.name));
+    if (!colNames.has('purchase_created_at_ms')) {
+      this.db.exec('ALTER TABLE supervised_approvals ADD COLUMN purchase_created_at_ms INTEGER');
+    }
+    if (!colNames.has('state_version')) {
+      this.db.exec('ALTER TABLE supervised_approvals ADD COLUMN state_version INTEGER');
+    }
+    if (!colNames.has('evidence_digest')) {
+      this.db.exec('ALTER TABLE supervised_approvals ADD COLUMN evidence_digest TEXT');
+    }
+
+    const auditCols = this.db
+      .prepare('PRAGMA table_info(supervised_audit_events)')
+      .all() as Array<{ name: string }>;
+    if (!new Set(auditCols.map((c) => c.name)).has('purchase_created_at_ms')) {
+      this.db.exec(
+        'ALTER TABLE supervised_audit_events ADD COLUMN purchase_created_at_ms INTEGER NOT NULL DEFAULT 0'
+      );
+    }
+
+    const swapCols = this.db
+      .prepare('PRAGMA table_info(supervised_swaps)')
+      .all() as Array<{ name: string }>;
+    const swapColNames = new Set(swapCols.map((c) => c.name));
+    if (!swapColNames.has('swap_key') || !swapColNames.has('purchase_created_at_ms')) {
+      this.db.exec(`
+        CREATE TABLE supervised_swaps_v2 (
+          swap_key TEXT PRIMARY KEY,
+          intent_id TEXT NOT NULL,
+          purchase_created_at_ms INTEGER NOT NULL DEFAULT 0,
+          state TEXT NOT NULL CHECK (state IN ('NOT_STARTED', 'SIGNED_NOT_SENT', 'WITHHELD_NEWER_HOLD', 'BROADCAST_ATTEMPTED', 'CONFIRMED', 'FAILED')),
+          tx_hash TEXT,
+          nonce TEXT,
+          recipient TEXT NOT NULL,
+          credited_sauce_units TEXT,
+          swap_consensus_timestamp TEXT,
+          error TEXT
+        );
+        INSERT INTO supervised_swaps_v2 (
+          swap_key, intent_id, purchase_created_at_ms, state, tx_hash, nonce,
+          recipient, credited_sauce_units, swap_consensus_timestamp, error
+        )
+        SELECT intent_id || ':0', intent_id, 0, state, tx_hash, nonce,
+               recipient, credited_sauce_units, swap_consensus_timestamp, error
+        FROM supervised_swaps;
+        DROP TABLE supervised_swaps;
+        ALTER TABLE supervised_swaps_v2 RENAME TO supervised_swaps;
+      `);
+    }
   }
 
   close(): void {
@@ -270,6 +462,9 @@ export class SupervisedSettlementOrchestrator {
           revisions_json: string;
           quote_expiry_ms: number;
           min_out_units: string;
+          purchase_created_at_ms: number | null;
+          state_version: number | null;
+          evidence_digest: string | null;
           consumed: number;
           consumed_at_ms: number | null;
         }
@@ -281,6 +476,9 @@ export class SupervisedSettlementOrchestrator {
       revisions: JSON.parse(row.revisions_json) as Record<string, number>,
       quoteExpiryMs: row.quote_expiry_ms,
       minOutUnits: row.min_out_units,
+      purchaseCreatedAtMs: row.purchase_created_at_ms ?? null,
+      stateVersion: row.state_version ?? null,
+      evidenceDigest: row.evidence_digest ?? null,
       consumed: row.consumed === 1,
       consumedAtMs: row.consumed_at_ms,
     };
@@ -293,6 +491,7 @@ export class SupervisedSettlementOrchestrator {
       | {
           event_key: string;
           intent_id: string;
+          purchase_created_at_ms?: number;
           phase: SupervisedAuditPhase;
           state: SupervisedAuditState;
           tx_id: string | null;
@@ -307,6 +506,7 @@ export class SupervisedSettlementOrchestrator {
     return {
       eventKey: row.event_key,
       intentId: row.intent_id,
+      purchaseCreatedAtMs: row.purchase_created_at_ms ?? 0,
       phase: row.phase,
       state: row.state,
       txId: row.tx_id,
@@ -318,12 +518,18 @@ export class SupervisedSettlementOrchestrator {
     };
   }
 
-  getSwap(intentId: string): SupervisedSwapRecord | null {
+  getSwap(
+    intentId: string,
+    purchaseCreatedAtMs: number = 0
+  ): SupervisedSwapRecord | null {
+    const swapKey = swapRecordKey(intentId, purchaseCreatedAtMs);
     const row = this.db
-      .prepare('SELECT * FROM supervised_swaps WHERE intent_id = ?')
-      .get(intentId) as
+      .prepare('SELECT * FROM supervised_swaps WHERE swap_key = ?')
+      .get(swapKey) as
       | {
+          swap_key: string;
           intent_id: string;
+          purchase_created_at_ms: number;
           state: SupervisedSwapState;
           tx_hash: string | null;
           nonce: string | null;
@@ -335,7 +541,9 @@ export class SupervisedSettlementOrchestrator {
       | undefined;
     if (!row) return null;
     return {
+      swapKey: row.swap_key,
       intentId: row.intent_id,
+      purchaseCreatedAtMs: row.purchase_created_at_ms,
       state: row.state,
       txHash: row.tx_hash,
       nonce: row.nonce,
@@ -352,20 +560,27 @@ export class SupervisedSettlementOrchestrator {
     revisions: Record<string, number>;
     quoteExpiryMs: number;
     minOutUnits: string;
+    purchaseCreatedAtMs?: number;
+    stateVersion?: number;
+    evidenceDigest?: string;
   }): SupervisedApprovalRecord {
     return this.runImmediate(() => {
       this.db
         .prepare(
           `INSERT INTO supervised_approvals (
-            approval_id, intent_id, revisions_json, quote_expiry_ms, min_out_units, consumed, consumed_at_ms
-          ) VALUES (?, ?, ?, ?, ?, 0, NULL)`
+            approval_id, intent_id, revisions_json, quote_expiry_ms, min_out_units,
+            purchase_created_at_ms, state_version, evidence_digest, consumed, consumed_at_ms
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)`
         )
         .run(
           params.approvalId,
           params.intentId,
           canonicalRevisionsJson(params.revisions),
           params.quoteExpiryMs,
-          params.minOutUnits
+          params.minOutUnits,
+          params.purchaseCreatedAtMs ?? null,
+          params.stateVersion ?? null,
+          params.evidenceDigest ?? null
         );
       return this.getApproval(params.approvalId)!;
     });
@@ -378,6 +593,7 @@ export class SupervisedSettlementOrchestrator {
       clearedIncidentIds: string[];
       activeIncidentIds: string[];
       evidenceDigest: string;
+      purchaseCreatedAtMs?: number;
       hcsSubmitter: SupervisedHcsSubmitter;
     }
   ): Promise<
@@ -389,7 +605,8 @@ export class SupervisedSettlementOrchestrator {
       }
     | { status: 'BLOCKED'; reason: string }
   > {
-    const eventKey = `${intentId}:HOLD`;
+    const purchaseCreatedAtMs = params.purchaseCreatedAtMs ?? 0;
+    const eventKey = auditEventKey(intentId, 'HOLD', purchaseCreatedAtMs);
     const existing = this.getAuditEvent(eventKey);
 
     if (existing) {
@@ -465,11 +682,18 @@ export class SupervisedSettlementOrchestrator {
       this.db
         .prepare(
           `INSERT INTO supervised_audit_events (
-            event_key, intent_id, phase, state, tx_id, sequence_number, consensus_timestamp,
+            event_key, intent_id, purchase_created_at_ms, phase, state, tx_id, sequence_number, consensus_timestamp,
             payload_json, payload_sha256, evidence_digest
-          ) VALUES (?, ?, 'HOLD', 'NOT_SENT', NULL, NULL, NULL, ?, ?, ?)`
+          ) VALUES (?, ?, ?, 'HOLD', 'NOT_SENT', NULL, NULL, NULL, ?, ?, ?)`
         )
-        .run(eventKey, intentId, payloadJson, payloadSha256, params.evidenceDigest);
+        .run(
+          eventKey,
+          intentId,
+          purchaseCreatedAtMs,
+          payloadJson,
+          payloadSha256,
+          params.evidenceDigest
+        );
 
       this.db
         .prepare(
@@ -546,6 +770,9 @@ export class SupervisedSettlementOrchestrator {
     quoteExpiryMs: number;
     minOutUnits: string;
     estimatedFeeHbar: string;
+    purchaseCreatedAtMs?: number;
+    stateVersion?: number;
+    evidenceDigest?: string;
     recipient?: string;
     nowMs?: number;
     checkActiveHoldBeforeBroadcast?: () => Promise<string[]> | string[];
@@ -568,14 +795,52 @@ export class SupervisedSettlementOrchestrator {
       }
   > {
     const nowMs = params.nowMs ?? Date.now();
+    const purchaseCreatedAtMs = params.purchaseCreatedAtMs ?? 0;
     const recipient = params.recipient ?? SUPERVISED_PAYER_ACCOUNT_ID;
-    const holdEvent = this.getAuditEvent(`${params.intentId}:HOLD`);
+    const holdEvent = this.getAuditEvent(
+      auditEventKey(params.intentId, 'HOLD', purchaseCreatedAtMs)
+    );
+    let currentSwap = this.getSwap(params.intentId, purchaseCreatedAtMs);
+
+    if (!currentSwap || currentSwap.state === 'NOT_STARTED') {
+      if (
+        !params.clearedIncidentIds.includes('DEMO-INC-V1-001') ||
+        !params.clearedIncidentIds.includes('DEMO-INC-V1-002') ||
+        params.activeIncidentIds.length > 0
+      ) {
+        return {
+          status: 'BLOCKED',
+          reason: 'ADVISORY_HOLD_ACTIVE',
+          swap: currentSwap,
+          signingCalls: 0,
+          broadcastCalls: 0,
+        };
+      }
+      const approval = this.getApproval(params.approvalId);
+      if (
+        approval &&
+        ((approval.purchaseCreatedAtMs !== null &&
+          approval.purchaseCreatedAtMs !== params.purchaseCreatedAtMs) ||
+          (approval.stateVersion !== null &&
+            approval.stateVersion !== params.stateVersion) ||
+          (approval.evidenceDigest !== null &&
+            approval.evidenceDigest !== params.evidenceDigest))
+      ) {
+        return {
+          status: 'BLOCKED',
+          reason: 'APPROVAL_SUPERSEDED',
+          swap: currentSwap,
+          signingCalls: 0,
+          broadcastCalls: 0,
+        };
+      }
+    }
 
     if (!holdEvent || holdEvent.state !== 'CONFIRMED') {
       return {
         status: 'BLOCKED',
         reason: holdEvent ? 'RECONCILIATION_REQUIRED' : 'HOLD_AUDIT_NOT_CONFIRMED',
-        swap: this.getSwap(params.intentId),
+        swap: currentSwap,
         signingCalls: 0,
         broadcastCalls: 0,
       };
@@ -583,7 +848,6 @@ export class SupervisedSettlementOrchestrator {
 
     let signingCalls = 0;
     let broadcastCalls = 0;
-    let currentSwap = this.getSwap(params.intentId);
 
     if (currentSwap) {
       if (currentSwap.state === 'CONFIRMED') {
@@ -614,6 +878,7 @@ export class SupervisedSettlementOrchestrator {
         if (rec.status === 'CONFIRMED') {
           return this.finalizeSwapConfirmation(
             params.intentId,
+            purchaseCreatedAtMs,
             rec,
             params.minOutUnits,
             0,
@@ -621,9 +886,12 @@ export class SupervisedSettlementOrchestrator {
           );
         }
         if (rec.status === 'FAILED') {
-          const failed = this.updateSwapState(params.intentId, 'FAILED', {
-            error: rec.error,
-          });
+          const failed = this.updateSwapState(
+            params.intentId,
+            purchaseCreatedAtMs,
+            'FAILED',
+            { error: rec.error }
+          );
           return {
             status: 'FAILED',
             reason: rec.error,
@@ -703,6 +971,9 @@ export class SupervisedSettlementOrchestrator {
               revisions_json: string;
               quote_expiry_ms: number;
               min_out_units: string;
+              purchase_created_at_ms: number | null;
+              state_version: number | null;
+              evidence_digest: string | null;
               consumed: number;
             }
           | undefined;
@@ -714,6 +985,12 @@ export class SupervisedSettlementOrchestrator {
           row.revisions_json !== canonicalRevisionsJson(params.revisions) ||
           row.quote_expiry_ms !== params.quoteExpiryMs ||
           row.min_out_units !== params.minOutUnits ||
+          (row.purchase_created_at_ms !== null &&
+            row.purchase_created_at_ms !== params.purchaseCreatedAtMs) ||
+          (row.state_version !== null &&
+            row.state_version !== params.stateVersion) ||
+          (row.evidence_digest !== null &&
+            row.evidence_digest !== params.evidenceDigest) ||
           nowMs > row.quote_expiry_ms
         ) {
           return { ok: false as const };
@@ -749,21 +1026,29 @@ export class SupervisedSettlementOrchestrator {
         recipient,
       });
 
+      const swapKey = swapRecordKey(params.intentId, purchaseCreatedAtMs);
       currentSwap = this.runImmediate(() => {
         this.db
           .prepare(
             `INSERT INTO supervised_swaps (
-              intent_id, state, tx_hash, nonce, recipient, credited_sauce_units, swap_consensus_timestamp, error
-            ) VALUES (?, 'SIGNED_NOT_SENT', ?, ?, ?, NULL, NULL, NULL)
-            ON CONFLICT(intent_id) DO UPDATE SET
+              swap_key, intent_id, purchase_created_at_ms, state, tx_hash, nonce, recipient, credited_sauce_units, swap_consensus_timestamp, error
+            ) VALUES (?, ?, ?, 'SIGNED_NOT_SENT', ?, ?, ?, NULL, NULL, NULL)
+            ON CONFLICT(swap_key) DO UPDATE SET
               state = 'SIGNED_NOT_SENT',
               tx_hash = excluded.tx_hash,
               nonce = excluded.nonce,
               recipient = excluded.recipient,
               error = NULL`
           )
-          .run(params.intentId, signed.txHash, signed.nonce, recipient);
-        return this.getSwap(params.intentId)!;
+          .run(
+            swapKey,
+            params.intentId,
+            purchaseCreatedAtMs,
+            signed.txHash,
+            signed.nonce,
+            recipient
+          );
+        return this.getSwap(params.intentId, purchaseCreatedAtMs)!;
       });
     }
 
@@ -775,6 +1060,7 @@ export class SupervisedSettlementOrchestrator {
       const reason = `NEWER_HOLD_DETECTED:${preBroadcastHolds.join(',')}`;
       const withheld = this.updateSwapState(
         params.intentId,
+        purchaseCreatedAtMs,
         'WITHHELD_NEWER_HOLD',
         { error: reason }
       );
@@ -789,7 +1075,7 @@ export class SupervisedSettlementOrchestrator {
 
     const txHash = currentSwap.txHash!;
     const nonce = currentSwap.nonce!;
-    this.updateSwapState(params.intentId, 'BROADCAST_ATTEMPTED');
+    this.updateSwapState(params.intentId, purchaseCreatedAtMs, 'BROADCAST_ATTEMPTED');
 
     broadcastCalls += 1;
     const broadcastRes = await params.submitter.broadcast({
@@ -801,6 +1087,7 @@ export class SupervisedSettlementOrchestrator {
     if (broadcastRes.status === 'CONFIRMED') {
       return this.finalizeSwapConfirmation(
         params.intentId,
+        purchaseCreatedAtMs,
         broadcastRes,
         params.minOutUnits,
         signingCalls,
@@ -809,9 +1096,12 @@ export class SupervisedSettlementOrchestrator {
     }
 
     if (broadcastRes.status === 'FAILED') {
-      const failed = this.updateSwapState(params.intentId, 'FAILED', {
-        error: broadcastRes.error,
-      });
+      const failed = this.updateSwapState(
+        params.intentId,
+        purchaseCreatedAtMs,
+        'FAILED',
+        { error: broadcastRes.error }
+      );
       return {
         status: 'FAILED',
         reason: broadcastRes.error,
@@ -826,6 +1116,7 @@ export class SupervisedSettlementOrchestrator {
     if (rec.status === 'CONFIRMED') {
       return this.finalizeSwapConfirmation(
         params.intentId,
+        purchaseCreatedAtMs,
         rec,
         params.minOutUnits,
         signingCalls,
@@ -833,9 +1124,12 @@ export class SupervisedSettlementOrchestrator {
       );
     }
     if (rec.status === 'FAILED') {
-      const failed = this.updateSwapState(params.intentId, 'FAILED', {
-        error: rec.error,
-      });
+      const failed = this.updateSwapState(
+        params.intentId,
+        purchaseCreatedAtMs,
+        'FAILED',
+        { error: rec.error }
+      );
       return {
         status: 'FAILED',
         reason: rec.error,
@@ -847,7 +1141,7 @@ export class SupervisedSettlementOrchestrator {
     return {
       status: 'RECONCILIATION_REQUIRED',
       reason: 'SWAP_BROADCAST_UNCERTAIN',
-      swap: this.getSwap(params.intentId),
+      swap: this.getSwap(params.intentId, purchaseCreatedAtMs),
       signingCalls,
       broadcastCalls,
     };
@@ -855,6 +1149,7 @@ export class SupervisedSettlementOrchestrator {
 
   private updateSwapState(
     intentId: string,
+    purchaseCreatedAtMs: number,
     state: SupervisedSwapState,
     extra?: {
       creditedSauceUnits?: string | null;
@@ -862,6 +1157,7 @@ export class SupervisedSettlementOrchestrator {
       error?: string | null;
     }
   ): SupervisedSwapRecord {
+    const swapKey = swapRecordKey(intentId, purchaseCreatedAtMs);
     return this.runImmediate(() => {
       this.db
         .prepare(
@@ -870,21 +1166,22 @@ export class SupervisedSettlementOrchestrator {
                credited_sauce_units = COALESCE(?, credited_sauce_units),
                swap_consensus_timestamp = COALESCE(?, swap_consensus_timestamp),
                error = ?
-           WHERE intent_id = ?`
+           WHERE swap_key = ?`
         )
         .run(
           state,
           extra?.creditedSauceUnits ?? null,
           extra?.swapConsensusTimestamp ?? null,
           extra?.error ?? null,
-          intentId
+          swapKey
         );
-      return this.getSwap(intentId)!;
+      return this.getSwap(intentId, purchaseCreatedAtMs)!;
     });
   }
 
   private finalizeSwapConfirmation(
     intentId: string,
+    purchaseCreatedAtMs: number,
     receipt: {
       recipient: string;
       creditedSauceUnits: string;
@@ -909,11 +1206,16 @@ export class SupervisedSettlementOrchestrator {
       } {
     if (receipt.recipient !== SUPERVISED_PAYER_ACCOUNT_ID) {
       const reason = `RECIPIENT_MISMATCH:${receipt.recipient}`;
-      const failed = this.updateSwapState(intentId, 'FAILED', {
-        creditedSauceUnits: receipt.creditedSauceUnits,
-        swapConsensusTimestamp: receipt.consensusTimestamp,
-        error: reason,
-      });
+      const failed = this.updateSwapState(
+        intentId,
+        purchaseCreatedAtMs,
+        'FAILED',
+        {
+          creditedSauceUnits: receipt.creditedSauceUnits,
+          swapConsensusTimestamp: receipt.consensusTimestamp,
+          error: reason,
+        }
+      );
       return {
         status: 'FAILED',
         reason,
@@ -925,11 +1227,16 @@ export class SupervisedSettlementOrchestrator {
 
     if (BigInt(receipt.creditedSauceUnits) < BigInt(minOutUnits)) {
       const reason = `INSUFFICIENT_SAUCE_OUT:${receipt.creditedSauceUnits}<${minOutUnits}`;
-      const failed = this.updateSwapState(intentId, 'FAILED', {
-        creditedSauceUnits: receipt.creditedSauceUnits,
-        swapConsensusTimestamp: receipt.consensusTimestamp,
-        error: reason,
-      });
+      const failed = this.updateSwapState(
+        intentId,
+        purchaseCreatedAtMs,
+        'FAILED',
+        {
+          creditedSauceUnits: receipt.creditedSauceUnits,
+          swapConsensusTimestamp: receipt.consensusTimestamp,
+          error: reason,
+        }
+      );
       return {
         status: 'FAILED',
         reason,
@@ -939,11 +1246,16 @@ export class SupervisedSettlementOrchestrator {
       };
     }
 
-    const confirmed = this.updateSwapState(intentId, 'CONFIRMED', {
-      creditedSauceUnits: receipt.creditedSauceUnits,
-      swapConsensusTimestamp: receipt.consensusTimestamp,
-      error: null,
-    });
+    const confirmed = this.updateSwapState(
+      intentId,
+      purchaseCreatedAtMs,
+      'CONFIRMED',
+      {
+        creditedSauceUnits: receipt.creditedSauceUnits,
+        swapConsensusTimestamp: receipt.consensusTimestamp,
+        error: null,
+      }
+    );
     return {
       status: 'CONFIRMED',
       swap: confirmed,
@@ -956,6 +1268,7 @@ export class SupervisedSettlementOrchestrator {
     intentId: string;
     evidenceDigest: string;
     minOutUnits: string;
+    purchaseCreatedAtMs?: number;
     hcsSubmitter: SupervisedHcsSubmitter;
   }): Promise<
     | {
@@ -971,7 +1284,8 @@ export class SupervisedSettlementOrchestrator {
       }
     | { status: 'BLOCKED'; reason: string }
   > {
-    const swap = this.getSwap(params.intentId);
+    const purchaseCreatedAtMs = params.purchaseCreatedAtMs ?? 0;
+    const swap = this.getSwap(params.intentId, purchaseCreatedAtMs);
     if (
       !swap ||
       swap.state !== 'CONFIRMED' ||
@@ -987,7 +1301,9 @@ export class SupervisedSettlementOrchestrator {
       };
     }
 
-    const holdEvent = this.getAuditEvent(`${params.intentId}:HOLD`);
+    const holdEvent = this.getAuditEvent(
+      auditEventKey(params.intentId, 'HOLD', purchaseCreatedAtMs)
+    );
     if (
       !holdEvent ||
       holdEvent.state !== 'CONFIRMED' ||
@@ -1000,7 +1316,7 @@ export class SupervisedSettlementOrchestrator {
       };
     }
 
-    const eventKey = `${params.intentId}:SETTLED`;
+    const eventKey = auditEventKey(params.intentId, 'SETTLED', purchaseCreatedAtMs);
     const existing = this.getAuditEvent(eventKey);
     if (existing?.state === 'CONFIRMED') {
       return {
@@ -1032,9 +1348,9 @@ export class SupervisedSettlementOrchestrator {
       this.db
         .prepare(
           `INSERT INTO supervised_audit_events (
-            event_key, intent_id, phase, state, tx_id, sequence_number, consensus_timestamp,
+            event_key, intent_id, purchase_created_at_ms, phase, state, tx_id, sequence_number, consensus_timestamp,
             payload_json, payload_sha256, evidence_digest
-          ) VALUES (?, ?, 'SETTLED', 'NOT_SENT', NULL, NULL, NULL, ?, ?, ?)
+          ) VALUES (?, ?, ?, 'SETTLED', 'NOT_SENT', NULL, NULL, NULL, ?, ?, ?)
           ON CONFLICT(event_key) DO UPDATE SET
             state = 'SUBMIT_ATTEMPTED',
             tx_id = ?`
@@ -1042,6 +1358,7 @@ export class SupervisedSettlementOrchestrator {
         .run(
           eventKey,
           params.intentId,
+          purchaseCreatedAtMs,
           payloadJson,
           payloadSha256,
           params.evidenceDigest,
@@ -1105,6 +1422,7 @@ export class SupervisedSettlementOrchestrator {
 
   async recoverAuditOnly(params: {
     intentId: string;
+    purchaseCreatedAtMs?: number;
     hcsSubmitter: SupervisedHcsSubmitter;
   }): Promise<
     | {
@@ -1120,7 +1438,8 @@ export class SupervisedSettlementOrchestrator {
       }
     | { status: 'BLOCKED'; reason: string }
   > {
-    const eventKey = `${params.intentId}:SETTLED`;
+    const purchaseCreatedAtMs = params.purchaseCreatedAtMs ?? 0;
+    const eventKey = auditEventKey(params.intentId, 'SETTLED', purchaseCreatedAtMs);
     const settled = this.getAuditEvent(eventKey);
     if (!settled || !settled.txId) {
       return { status: 'BLOCKED', reason: 'NO_SETTLED_AUDIT_TX_TO_RECOVER' };
@@ -1134,8 +1453,10 @@ export class SupervisedSettlementOrchestrator {
       };
     }
 
-    const swap = this.getSwap(params.intentId);
-    const holdEvent = this.getAuditEvent(`${params.intentId}:HOLD`);
+    const swap = this.getSwap(params.intentId, purchaseCreatedAtMs);
+    const holdEvent = this.getAuditEvent(
+      auditEventKey(params.intentId, 'HOLD', purchaseCreatedAtMs)
+    );
     if (
       !swap?.swapConsensusTimestamp ||
       !holdEvent?.consensusTimestamp

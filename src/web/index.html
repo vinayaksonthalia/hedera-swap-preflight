@@ -216,6 +216,7 @@
         <div><dt>Expiry</dt><dd id="intent-expiry">—</dd></div>
         <div><dt>Quote / Fee</dt><dd id="intent-quote">—</dd></div>
         <div><dt>Transaction hash</dt><dd id="intent-txhash">none (read-only)</dd></div>
+        <div id="intent-mock-settlement-row" hidden><dt>Mock settlement</dt><dd id="intent-mock-settlement">—</dd></div>
       </dl>
       <div class="actions" style="flex-wrap: wrap; gap: 8px; margin-top: 12px;">
         <button id="intent-start-btn" class="primary" type="button">Start demo purchase (V2-only hold)</button>
@@ -596,6 +597,27 @@
         ? view.expectedSauceOut + ' · Fee ' + (view.estimatedFeeHbar || '—')
         : '—';
       byId('intent-txhash').textContent = 'none (read-only)';
+
+      const msRow = byId('intent-mock-settlement-row');
+      const msEl = byId('intent-mock-settlement');
+      if (view.mockSettlement) {
+        const ms = view.mockSettlement;
+        const parts = [ms.label];
+        if (ms.holdAudit) {
+          parts.push('HOLD: ' + ms.holdAudit.state + (ms.holdAudit.txId ? ' (' + ms.holdAudit.txId + ', seq ' + ms.holdAudit.sequenceNumber + ')' : ''));
+        }
+        if (ms.swap) {
+          parts.push('Swap: ' + ms.swap.state + (ms.swap.txHash ? ' (' + ms.swap.txHash + ')' : ''));
+        }
+        if (ms.settledAudit) {
+          parts.push('SETTLED: ' + ms.settledAudit.state + (ms.settledAudit.txId ? ' (' + ms.settledAudit.txId + ', seq ' + ms.settledAudit.sequenceNumber + ')' : ''));
+        }
+        msEl.textContent = parts.join(' · ');
+        msRow.hidden = false;
+      } else {
+        msEl.textContent = '—';
+        msRow.hidden = true;
+      }
 
       if (view.superseded) {
         byId('intent-note').textContent =

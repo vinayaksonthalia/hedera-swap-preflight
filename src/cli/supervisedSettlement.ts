@@ -1,7 +1,11 @@
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
+  auditEventKey,
   buildHoldAuditPayload,
   buildSettledAuditPayload,
+  loadWorkbenchPurchaseForSettlement,
+  parseConsensusTimestampNs,
   sha256Hex,
   SUPERVISED_DEFAULT_INTENT_ID,
   SUPERVISED_EXPECTED_WRITE_COUNT,
@@ -10,6 +14,11 @@ import {
   SUPERVISED_SWAP_FEE_CEILING_HBAR,
   SUPERVISED_TOPIC_ID,
   SUPERVISED_TOTAL_FEE_CEILING_HBAR,
+  SupervisedSettlementOrchestrator,
+  type SupervisedHcsSubmitter,
+  type SupervisedSwapSigner,
+  type SupervisedSwapSubmitter,
+  type WorkbenchPurchaseSettlementSnapshot,
 } from '../testnet/supervisedSettlement.js';
 
 export interface SupervisedSettlementPreview {
@@ -22,6 +31,18 @@ export interface SupervisedSettlementPreview {
   payerAccountId: string;
   recipientAccountId: string;
   route: string;
+  purchaseContext: {
+    source: 'WORKBENCH_SQLITE' | 'STATIC_PREVIEW_DEFAULT';
+    dbPath: string | null;
+    createdAtMs: number | null;
+    stateVersion: number | null;
+    state: string | null;
+    advisoryCleared: boolean | null;
+    incidentRevisions: Record<string, number>;
+    clearedIncidentIds: string[];
+    activeIncidentIds: string[];
+    evidenceDigest: string;
+  };
   expectedWriteCount: number;
   writeBreakdown: readonly string[];
   feeCeiling: {
@@ -44,30 +65,47 @@ export interface SupervisedSettlementPreview {
   abortConditions: readonly string[];
 }
 
-export function buildSupervisedSettlementPreview(): SupervisedSettlementPreview {
-  const evidenceDigest = sha256Hex(
-    `${SUPERVISED_DEFAULT_INTENT_ID}:DEMO-INC-V1-001=3,DEMO-INC-V1-002=1`
-  );
+export function buildSupervisedSettlementPreview(options?: {
+  dbPath?: string;
+  intentId?: string;
+}): SupervisedSettlementPreview {
+  const intentId = options?.intentId ?? SUPERVISED_DEFAULT_INTENT_ID;
+  let snapshot: WorkbenchPurchaseSettlementSnapshot | null = null;
+  if (options?.dbPath && fs.existsSync(options.dbPath)) {
+    snapshot = loadWorkbenchPurchaseForSettlement(options.dbPath, intentId);
+  }
+
+  const incidentRevisions = snapshot
+    ? snapshot.revisions
+    : { 'DEMO-INC-V1-001': 3, 'DEMO-INC-V1-002': 1 };
+  const clearedIncidentIds = snapshot
+    ? snapshot.clearedIncidentIds
+    : ['DEMO-INC-V1-001'];
+  const activeIncidentIds = snapshot
+    ? snapshot.activeIncidentIds
+    : ['DEMO-INC-V1-002'];
+  const evidenceDigest = snapshot
+    ? snapshot.evidenceDigest
+    : sha256Hex(`${intentId}:DEMO-INC-V1-001=3,DEMO-INC-V1-002=1`);
 
   const holdPayload = buildHoldAuditPayload({
-    intentId: SUPERVISED_DEFAULT_INTENT_ID,
-    revisions: {
-      'DEMO-INC-V1-001': 3,
-      'DEMO-INC-V1-002': 1,
-    },
-    clearedIncidentIds: ['DEMO-INC-V1-001'],
-    activeIncidentIds: ['DEMO-INC-V1-002'],
+    intentId,
+    revisions: incidentRevisions,
+    clearedIncidentIds,
+    activeIncidentIds,
     evidenceDigest,
+    provenance: 'DEMO_ADAPTED_REPLAY',
   });
   const holdJson = JSON.stringify(holdPayload);
 
   const settledPayload = buildSettledAuditPayload({
-    intentId: SUPERVISED_DEFAULT_INTENT_ID,
+    intentId,
     txHash: '<pending-swap-tx-hash>',
     creditedSauceUnits: '<verified-mirror-delta>=minOutUnits',
     swapConsensusTimestamp: '<verified-swap-consensus-ts>',
     evidenceDigest,
     holdSequenceNumber: null,
+    provenance: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
   });
   const settledJson = JSON.stringify(settledPayload);
 
@@ -76,16 +114,28 @@ export function buildSupervisedSettlementPreview(): SupervisedSettlementPreview 
     liveNetworkWrites: 0,
     signingCalls: 0,
     broadcastCalls: 0,
-    intentId: SUPERVISED_DEFAULT_INTENT_ID,
+    intentId,
     pinnedTopicId: SUPERVISED_TOPIC_ID,
     payerAccountId: SUPERVISED_PAYER_ACCOUNT_ID,
     recipientAccountId: SUPERVISED_PAYER_ACCOUNT_ID,
     route: 'Hedera Testnet (296) · SaucerSwap V1 Router 0.0.19264 · 0.1 HBAR -> SAUCE',
+    purchaseContext: {
+      source: snapshot ? 'WORKBENCH_SQLITE' : 'STATIC_PREVIEW_DEFAULT',
+      dbPath: options?.dbPath ?? null,
+      createdAtMs: snapshot?.createdAtMs ?? null,
+      stateVersion: snapshot?.stateVersion ?? null,
+      state: snapshot?.state ?? null,
+      advisoryCleared: snapshot?.advisoryCleared ?? null,
+      incidentRevisions,
+      clearedIncidentIds,
+      activeIncidentIds,
+      evidenceDigest,
+    },
     expectedWriteCount: SUPERVISED_EXPECTED_WRITE_COUNT,
     writeBreakdown: [
-      '1. HCS HOLD audit message on topic 0.0.11752691 (DEMO-INC-V1-001 cleared, DEMO-INC-V1-002 active)',
-      '2. 0.1 HBAR -> SAUCE swap on SaucerSwap V1 Router 0.0.19264 (recipient 0.0.11745810)',
-      '3. HCS SETTLED audit message on topic 0.0.11752691 (linked to HOLD sequenceNumber & swap txHash)',
+      `1. HCS HOLD audit message on topic ${SUPERVISED_TOPIC_ID} (cleared: ${clearedIncidentIds.join(', ') || 'none'}; active: ${activeIncidentIds.join(', ') || 'none'})`,
+      `2. 0.1 HBAR -> SAUCE swap on SaucerSwap V1 Router 0.0.19264 (recipient ${SUPERVISED_PAYER_ACCOUNT_ID})`,
+      `3. HCS SETTLED audit message on topic ${SUPERVISED_TOPIC_ID} (linked to HOLD sequenceNumber & swap txHash)`,
     ],
     feeCeiling: {
       swapHbar: SUPERVISED_SWAP_FEE_CEILING_HBAR,
@@ -116,29 +166,315 @@ export function buildSupervisedSettlementPreview(): SupervisedSettlementPreview 
   };
 }
 
-function main(): void {
-  const args = process.argv.slice(2);
-  if (args.includes('--help') || args.includes('-h')) {
+function makeMockCliHcsSubmitter(baseSec: number): SupervisedHcsSubmitter {
+  return {
+    prepareTxId: ({ phase, payloadSha256 }) =>
+      `${SUPERVISED_PAYER_ACCOUNT_ID}@${baseSec}.${phase === 'HOLD' ? '100000001' : '300000001'}-${payloadSha256.slice(0, 6)}`,
+    submit: async ({ txId }) => {
+      const isHold = txId.includes('.100000001');
+      return {
+        status: 'CONFIRMED',
+        sequenceNumber: isHold ? 101 : 102,
+        consensusTimestamp: isHold ? `${baseSec}.000000000` : `${baseSec + 2}.000000000`,
+      };
+    },
+    reconcile: async () => ({ found: false, reason: 'MOCK_CLI_NO_MIRROR_POLL' }),
+  };
+}
+
+export async function runMockHoldCli(options: {
+  dbPath: string;
+  intentId: string;
+}): Promise<{ ok: boolean; output: Record<string, unknown> }> {
+  if (!fs.existsSync(options.dbPath)) {
+    return {
+      ok: false,
+      output: {
+        mode: 'MOCK_SETTLEMENT',
+        action: 'MOCK_HOLD',
+        liveNetworkWrites: 0,
+        error: `SQLite DB not found: ${options.dbPath}`,
+      },
+    };
+  }
+  const snapshot = loadWorkbenchPurchaseForSettlement(options.dbPath, options.intentId);
+  if (!snapshot) {
+    return {
+      ok: false,
+      output: {
+        mode: 'MOCK_SETTLEMENT',
+        action: 'MOCK_HOLD',
+        liveNetworkWrites: 0,
+        error: `Purchase not found: ${options.intentId}`,
+      },
+    };
+  }
+
+  const orch = new SupervisedSettlementOrchestrator(options.dbPath);
+  try {
+    const baseSec = Math.floor(Date.now() / 1000);
+    const holdResult = await orch.prepareHoldAudit(snapshot.intentId, {
+      revisions: snapshot.revisions,
+      clearedIncidentIds: snapshot.clearedIncidentIds,
+      activeIncidentIds: snapshot.activeIncidentIds,
+      evidenceDigest: snapshot.evidenceDigest,
+      purchaseCreatedAtMs: snapshot.createdAtMs,
+      hcsSubmitter: makeMockCliHcsSubmitter(baseSec),
+    });
+    return {
+      ok: holdResult.status === 'CONFIRMED',
+      output: {
+        mode: 'MOCK_SETTLEMENT',
+        action: 'MOCK_HOLD',
+        liveNetworkWrites: 0,
+        dbPath: options.dbPath,
+        intentId: snapshot.intentId,
+        purchaseCreatedAtMs: snapshot.createdAtMs,
+        holdResult,
+      },
+    };
+  } finally {
+    orch.close();
+  }
+}
+
+export async function runMockSettleCli(options: {
+  dbPath: string;
+  intentId: string;
+}): Promise<{ ok: boolean; output: Record<string, unknown> }> {
+  if (!fs.existsSync(options.dbPath)) {
+    return {
+      ok: false,
+      output: {
+        mode: 'MOCK_SETTLEMENT',
+        action: 'MOCK_SETTLE',
+        liveNetworkWrites: 0,
+        error: `SQLite DB not found: ${options.dbPath}`,
+      },
+    };
+  }
+  const snapshot = loadWorkbenchPurchaseForSettlement(options.dbPath, options.intentId);
+  if (!snapshot) {
+    return {
+      ok: false,
+      output: {
+        mode: 'MOCK_SETTLEMENT',
+        action: 'MOCK_SETTLE',
+        liveNetworkWrites: 0,
+        error: `Purchase not found: ${options.intentId}`,
+      },
+    };
+  }
+  if (!snapshot.advisoryCleared || snapshot.activeIncidentIds.length > 0) {
+    return {
+      ok: false,
+      output: {
+        mode: 'MOCK_SETTLEMENT',
+        action: 'MOCK_SETTLE',
+        liveNetworkWrites: 0,
+        error: 'READY_FOR_REVIEW_REQUIRED: clear all active incidents before --mock-settle',
+        state: snapshot.state,
+        activeIncidentIds: snapshot.activeIncidentIds,
+      },
+    };
+  }
+
+  const orch = new SupervisedSettlementOrchestrator(options.dbPath);
+  try {
+    const holdEvent = orch.getAuditEvent(
+      auditEventKey(snapshot.intentId, 'HOLD', snapshot.createdAtMs)
+    );
+    const holdNs = parseConsensusTimestampNs(holdEvent?.consensusTimestamp);
+    const holdSec = holdNs !== null ? Number(holdNs / 1_000_000_000n) : 0;
+    const nowMs = Date.now();
+    const baseSec = Math.max(Math.floor(nowMs / 1000), holdSec + 1);
+
+    const minOutUnits = '5462335';
+    const approvalId = `mock-appr-${snapshot.createdAtMs}-v${snapshot.stateVersion}`;
+    orch.grantSingleUseApproval({
+      approvalId,
+      intentId: snapshot.intentId,
+      revisions: snapshot.revisions,
+      quoteExpiryMs: snapshot.expiryMs,
+      minOutUnits,
+      purchaseCreatedAtMs: snapshot.createdAtMs,
+      stateVersion: snapshot.stateVersion,
+      evidenceDigest: snapshot.evidenceDigest,
+    });
+
+    const mockTxHash = `0xmock${sha256Hex(`${snapshot.intentId}:${snapshot.createdAtMs}`).slice(0, 60)}`;
+    const mockSigner: SupervisedSwapSigner = {
+      sign: async () => ({ txHash: mockTxHash, nonce: '1' }),
+    };
+    const mockSwapSubmitter: SupervisedSwapSubmitter = {
+      broadcast: async () => ({
+        status: 'CONFIRMED',
+        recipient: SUPERVISED_PAYER_ACCOUNT_ID,
+        creditedSauceUnits: '5517511',
+        consensusTimestamp: `${baseSec + 1}.000000000`,
+      }),
+      reconcile: async () => ({
+        status: 'CONFIRMED',
+        recipient: SUPERVISED_PAYER_ACCOUNT_ID,
+        creditedSauceUnits: '5517511',
+        consensusTimestamp: `${baseSec + 1}.000000000`,
+      }),
+    };
+
+    const swapResult = await orch.executeSupervisedSwap({
+      approvalId,
+      intentId: snapshot.intentId,
+      revisions: snapshot.revisions,
+      clearedIncidentIds: snapshot.clearedIncidentIds,
+      activeIncidentIds: snapshot.activeIncidentIds,
+      routeValid: true,
+      quoteQuotedAtMs: snapshot.quoteQuotedAtMs ?? nowMs,
+      quoteMaxAgeMs: snapshot.maxQuoteAgeMs ?? 300_000,
+      quoteExpiryMs: snapshot.expiryMs,
+      minOutUnits,
+      estimatedFeeHbar: (snapshot.estimatedFeeHbar ?? '0.276911210000000000')
+        .replace(/\s*HBAR$/i, '')
+        .trim(),
+      nowMs,
+      purchaseCreatedAtMs: snapshot.createdAtMs,
+      stateVersion: snapshot.stateVersion,
+      evidenceDigest: snapshot.evidenceDigest,
+      signer: mockSigner,
+      submitter: mockSwapSubmitter,
+    });
+
+    if (swapResult.status !== 'CONFIRMED') {
+      return {
+        ok: false,
+        output: {
+          mode: 'MOCK_SETTLEMENT',
+          action: 'MOCK_SETTLE',
+          liveNetworkWrites: 0,
+          dbPath: options.dbPath,
+          intentId: snapshot.intentId,
+          purchaseCreatedAtMs: snapshot.createdAtMs,
+          swapResult,
+        },
+      };
+    }
+
+    const settledResult = await orch.prepareAndPublishSettled({
+      intentId: snapshot.intentId,
+      evidenceDigest: holdEvent?.evidenceDigest ?? snapshot.evidenceDigest,
+      minOutUnits,
+      purchaseCreatedAtMs: snapshot.createdAtMs,
+      hcsSubmitter: makeMockCliHcsSubmitter(baseSec),
+    });
+
+    return {
+      ok: settledResult.status === 'CONFIRMED',
+      output: {
+        mode: 'MOCK_SETTLEMENT',
+        action: 'MOCK_SETTLE',
+        liveNetworkWrites: 0,
+        dbPath: options.dbPath,
+        intentId: snapshot.intentId,
+        purchaseCreatedAtMs: snapshot.createdAtMs,
+        swapResult,
+        settledResult,
+      },
+    };
+  } finally {
+    orch.close();
+  }
+}
+
+function parseCliArgs(args: string[]): {
+  help: boolean;
+  action: 'preview' | 'mock-hold' | 'mock-settle';
+  dbPath?: string;
+  intentId?: string;
+  error?: string;
+} {
+  let help = false;
+  let action: 'preview' | 'mock-hold' | 'mock-settle' = 'preview';
+  let dbPath: string | undefined;
+  let intentId: string | undefined;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--help' || arg === '-h') {
+      help = true;
+    } else if (arg === '--preview') {
+      action = 'preview';
+    } else if (arg === '--mock-hold') {
+      action = 'mock-hold';
+    } else if (arg === '--mock-settle') {
+      action = 'mock-settle';
+    } else if (arg === '--db') {
+      const val = args[i + 1];
+      if (!val || val.startsWith('--')) {
+        return { help, action, error: 'Missing value for --db' };
+      }
+      dbPath = val;
+      i += 1;
+    } else if (arg === '--intent-id') {
+      const val = args[i + 1];
+      if (!val || val.startsWith('--')) {
+        return { help, action, error: 'Missing value for --intent-id' };
+      }
+      intentId = val;
+      i += 1;
+    } else {
+      return {
+        help,
+        action,
+        error: `Unsupported flag(s): ${arg}. This CLI is mock-only and only supports --preview, --mock-hold, --mock-settle, --db <path>, --intent-id <id>.`,
+      };
+    }
+  }
+
+  return { help, action, dbPath, intentId };
+}
+
+async function main(): Promise<void> {
+  const parsed = parseCliArgs(process.argv.slice(2));
+  if (parsed.help) {
     console.log(
-      'Usage: npm run supervised-settlement -- [--preview]\n' +
-        'Mock-only read-only preview of the supervised HOLD -> swap -> SETTLED plan (0 live writes).'
+      'Usage: npm run supervised-settlement -- [--preview | --mock-hold | --mock-settle] [--db <path>] [--intent-id <id>]\n' +
+        'Mock-only supervised HOLD -> swap -> SETTLED CLI (0 live network writes).'
     );
     return;
   }
 
-  const unsupported = args.filter((a) => a !== '--preview');
-  if (unsupported.length > 0) {
-    console.error(
-      `Unsupported flag(s): ${unsupported.join(', ')}. This CLI is mock-only and only supports --preview.`
-    );
+  if (parsed.error) {
+    console.error(parsed.error);
     process.exitCode = 1;
     return;
   }
 
-  const preview = buildSupervisedSettlementPreview();
+  const dbPath = parsed.dbPath ?? '.workbench-intent.sqlite';
+  const intentId = parsed.intentId ?? SUPERVISED_DEFAULT_INTENT_ID;
+
+  if (parsed.action === 'mock-hold') {
+    const res = await runMockHoldCli({ dbPath, intentId });
+    console.log(JSON.stringify(res.output, null, 2));
+    if (!res.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (parsed.action === 'mock-settle') {
+    const res = await runMockSettleCli({ dbPath, intentId });
+    console.log(JSON.stringify(res.output, null, 2));
+    if (!res.ok) process.exitCode = 1;
+    return;
+  }
+
+  const preview = buildSupervisedSettlementPreview({
+    dbPath: parsed.dbPath,
+    intentId,
+  });
   console.log(JSON.stringify(preview, null, 2));
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  main();
+  main().catch((err: unknown) => {
+    console.error(err);
+    process.exitCode = 1;
+  });
 }
