@@ -59,6 +59,7 @@ export interface SupervisedSettlementPreview {
     source: 'WORKBENCH_SQLITE' | 'STATIC_PREVIEW_DEFAULT';
     dbPath: string | null;
     createdAtMs: number | null;
+    expiresAtIso: string | null;
     stateVersion: number | null;
     state: string | null;
     advisoryCleared: boolean | null;
@@ -150,6 +151,7 @@ export function buildSupervisedSettlementPreview(options?: {
       source: snapshot ? 'WORKBENCH_SQLITE' : 'STATIC_PREVIEW_DEFAULT',
       dbPath: options?.dbPath ?? null,
       createdAtMs: snapshot?.createdAtMs ?? null,
+      expiresAtIso: snapshot ? new Date(snapshot.expiryMs).toISOString() : null,
       stateVersion: snapshot?.stateVersion ?? null,
       state: snapshot?.state ?? null,
       advisoryCleared: snapshot?.advisoryCleared ?? null,

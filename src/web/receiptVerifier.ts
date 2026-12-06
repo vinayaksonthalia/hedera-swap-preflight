@@ -112,7 +112,7 @@ function parseConsensusTimestampNs(ts: string | null | undefined): bigint | null
   }
 }
 
-async function fetchMirrorJson<T>(
+export async function fetchMirrorJson<T>(
   url: string,
   fetchImpl: FetchLike,
   timeoutMs: number

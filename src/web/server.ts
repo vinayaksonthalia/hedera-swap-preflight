@@ -31,6 +31,8 @@ import {
   verifyRecordedGate4Evidence,
   type FetchLike,
 } from './receiptVerifier.js';
+import { SUPERVISED_LIVE_LEDGER_PATH } from '../testnet/supervisedSettlement.js';
+import { verifyLiveSettlementEvidence } from './liveSettlementEvidence.js';
 import {
   evaluateWorkbenchIntentUpdate,
   getWorkbenchIntentView,
@@ -277,6 +279,7 @@ function resolveHtmlPath(filename: string): string {
 export function createWorkbenchServer(options?: {
   modelTransport?: ModelTransport;
   workbenchDbPath?: string;
+  liveLedgerPath?: string;
   quoteFetcher?: () => Promise<QuoteResult>;
   simulator?: (params: {
     minOut: bigint;
@@ -478,6 +481,18 @@ export function createWorkbenchServer(options?: {
       if (method === 'GET' && urlPath === '/api/workbench-intent') {
         const nowMs = options?.nowFn ? options.nowFn() : Date.now();
         sendJson(res, 200, getWorkbenchIntentView(workbenchDbPath, nowMs));
+        return;
+      }
+
+      if (method === 'GET' && urlPath === '/api/live-settlement-evidence') {
+        const { intentId, purchaseCreatedAtMs } = getWorkbenchIntentView(workbenchDbPath, options?.nowFn?.());
+        const evidence = await verifyLiveSettlementEvidence({
+          intentId, purchaseCreatedAtMs,
+          ledgerPath: options?.liveLedgerPath ?? SUPERVISED_LIVE_LEDGER_PATH,
+          fetchImpl: options?.mirrorFetch,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        sendJson(res, 200, evidence);
         return;
       }
 

@@ -104,6 +104,7 @@ export interface MockSettlementSummary {
 
 export interface WorkbenchIntentView {
   intentId: string;
+  purchaseCreatedAtMs: number | null;
   status: WorkbenchIntentStatus;
   source: string;
   scope: string;
@@ -510,6 +511,7 @@ function toView(
   if (!intent) {
     return {
       intentId: WORKBENCH_INTENT_ID,
+      purchaseCreatedAtMs: null,
       status: 'NOT_STARTED',
       source: 'None',
       scope: WORKBENCH_SCOPE_LABEL,
@@ -557,6 +559,7 @@ function toView(
 
   return {
     intentId: intent.intentId,
+    purchaseCreatedAtMs: intent.createdAtMs,
     status: ready ? 'READY_FOR_REVIEW' : 'HELD',
     source: meta?.source_label ?? 'DEMO_ADAPTED_REPLAY',
     scope: WORKBENCH_SCOPE_LABEL,

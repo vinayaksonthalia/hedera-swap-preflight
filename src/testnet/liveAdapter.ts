@@ -20,6 +20,7 @@ import {
   SAUCERSWAP_V1_ROUTER_ABI,
   SAUCE_TOKEN,
 } from '../preflight/constants.js';
+import { creditFromSwapFamily, isSuccessfulSwapParent, type MirrorSwapTransaction } from '../adapters/swapCredit.js';
 import type {
   BroadcastResult,
   ReconcileResult,
@@ -323,45 +324,16 @@ export class LiveHederaSwapSubmitter implements SwapSubmitter {
   private async fetchTransactionCredit(consensusTimestamp: string): Promise<{
     transactionId: string | null; sauceDeltaUnits: string | null;
   }> {
-    type MirrorTransaction = {
-      transaction_id: string;
-      consensus_timestamp: string;
-      parent_consensus_timestamp: string | null;
-      name: string;
-      result: string;
-      nonce: number;
-      token_transfers?: { token_id: string; account: string; amount: number }[];
-    };
     const readTransactions = async (path: string) => {
       const response = await fetch(HEDERA_TESTNET_MIRROR_URL + path);
-      return response.ok ? (await response.json() as { transactions?: MirrorTransaction[] }).transactions : undefined;
+      return response.ok ? (await response.json() as { transactions?: MirrorSwapTransaction[] }).transactions : undefined;
     };
-    const isParent = (row: MirrorTransaction) =>
-      row.consensus_timestamp === consensusTimestamp && row.nonce === 0 &&
-      row.name === 'ETHEREUMTRANSACTION' && row.result === 'SUCCESS';
     const atTimestamp = await readTransactions('/transactions?timestamp=' + encodeURIComponent(consensusTimestamp));
-    const transactionId = atTimestamp?.find(isParent)?.transaction_id;
+    const transactionId = atTimestamp?.find((row) => isSuccessfulSwapParent(row, consensusTimestamp))?.transaction_id;
     if (!transactionId) return { transactionId: null, sauceDeltaUnits: null };
     const family = await readTransactions('/transactions/' + encodeURIComponent(transactionId));
-    if (!family?.some((row) => row.transaction_id === transactionId && isParent(row))) {
-      return { transactionId, sauceDeltaUnits: null };
-    }
-
-    // HTS credits normally appear in child records of the Ethereum transaction.
-    let netCredit = 0n;
-    const seen = new Set<number>();
-    for (const row of family) {
-      if (row.transaction_id !== transactionId || row.result !== 'SUCCESS' ||
-        !(isParent(row) || row.parent_consensus_timestamp === consensusTimestamp)) continue;
-      if (!Number.isSafeInteger(row.nonce) || seen.has(row.nonce)) return { transactionId, sauceDeltaUnits: null };
-      seen.add(row.nonce);
-      for (const transfer of row.token_transfers ?? []) {
-        if (transfer.token_id !== SAUCE_TOKEN.accountId || transfer.account !== this.accountId) continue;
-        if (!Number.isSafeInteger(transfer.amount)) return { transactionId, sauceDeltaUnits: null };
-        netCredit += BigInt(transfer.amount);
-      }
-    }
-    return { transactionId, sauceDeltaUnits: netCredit > 0n ? netCredit.toString() : null };
+    const credit = creditFromSwapFamily(family ?? [], transactionId, consensusTimestamp, this.accountId);
+    return { transactionId, sauceDeltaUnits: credit !== null && credit > 0n ? credit.toString() : null };
   }
 
   private async fetchMirrorOnce(

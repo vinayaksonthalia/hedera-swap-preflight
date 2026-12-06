@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { validatePinnedRoute } from '../preflight/validation.js';
 import { parseDecimalToUnits } from '../preflight/units.js';
 
+export const SUPERVISED_LIVE_LEDGER_PATH = '.supervised-testnet.sqlite';
 export const SUPERVISED_TOPIC_ID = '0.0.11752691';
 export const SUPERVISED_PAYER_ACCOUNT_ID = '0.0.11745810';
 export const SUPERVISED_DEFAULT_INTENT_ID = 'intent-workbench-v1-hbar-sauce-01';

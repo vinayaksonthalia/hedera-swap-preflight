@@ -84,6 +84,13 @@
     .receipt details p, .timeline { font-size: .82rem; color: var(--muted); }
     .timeline { padding-left: 18px; margin: 0 0 7px; }
     .diagnostic { margin-top: 4px; }
+    .live-stages { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+    .live-stage { border-top: 2px solid var(--violet); padding-top: 8px; min-width: 0; overflow-wrap: anywhere; }
+    .live-stage dt { font-weight: 700; }
+    .live-stage dd { margin: 0; }
+    .live-stage small { display: block; color: var(--muted); }
+    .live-stage a { display: block; width: fit-content; }
+    @media (max-width: 680px) { .live-stages { grid-template-columns: 1fr; } }
     #receipt-heading { color: var(--violet); font: 400 1.56rem/1.15 var(--display); letter-spacing: -.045em; }
     footer { color: var(--muted); font-size: .8rem; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -233,6 +240,18 @@
         <summary>Persisted timeline</summary>
         <ol id="intent-timeline" class="timeline"></ol>
       </details>
+    </section>
+    <section class="card" aria-labelledby="live-evidence-heading">
+      <div class="section-head">
+        <h2 id="live-evidence-heading">Live Testnet settlement evidence</h2>
+        <button class="secondary" id="refresh-live-evidence" type="button">Refresh evidence</button>
+      </div>
+      <p id="live-evidence-generation" class="receipt-note" role="status">Waiting for a purchase.</p>
+      <dl class="live-stages" aria-label="Settlement consensus order">
+        <div class="live-stage"><dt>HOLD</dt><dd id="live-hold">Pending</dd></div>
+        <div class="live-stage"><dt>Swap</dt><dd id="live-swap">Pending</dd></div>
+        <div class="live-stage"><dt>SETTLED</dt><dd id="live-settled">Pending</dd></div>
+      </dl>
     </section>
     <details class="diagnostic">
       <summary>Diagnostics</summary>
@@ -569,7 +588,55 @@
     retryBtn.addEventListener('click', () => runEvaluation());
     simFailBtn.addEventListener('click', () => { runEvaluation(true); byId('status-panel').scrollIntoView({ block: 'nearest' }); });
 
+    let liveEvidenceRequest;
+    async function loadLiveEvidence(view) {
+      liveEvidenceRequest?.abort();
+      const controller = new AbortController();
+      liveEvidenceRequest = controller;
+      const labels = { MATCH: 'Verified', MISMATCH: 'Mismatch', UNAVAILABLE: 'Unavailable', PENDING: 'Pending' };
+      const phases = ['hold', 'swap', 'settled'];
+      const generation = byId('live-evidence-generation');
+      const identity = view.purchaseCreatedAtMs === null
+        ? 'Waiting for a purchase.'
+        : view.intentId + ' · Generation ' + view.purchaseCreatedAtMs;
+      generation.textContent = identity;
+      for (const phase of phases) byId('live-' + phase).textContent = 'Pending';
+      if (view.purchaseCreatedAtMs === null) return;
+      try {
+        const response = await fetch('/api/live-settlement-evidence', { signal: controller.signal, cache: 'no-store' });
+        if (!response.ok) throw new Error();
+        const evidence = await response.json();
+        if (controller.signal.aborted) return;
+        if (evidence.intentId !== view.intentId || evidence.purchaseCreatedAtMs !== view.purchaseCreatedAtMs) {
+          generation.textContent = 'The purchase changed. Refresh evidence to load its generation.';
+          return;
+        }
+        for (const phase of phases) {
+          const stage = evidence[phase];
+          const row = byId('live-' + phase);
+          row.replaceChildren();
+          add(row, 'strong', labels[stage.status]);
+          add(row, 'small', stage.detail);
+          if (stage.provenance) add(row, 'small', stage.provenance);
+          if (stage.consensusTimestamp) add(row, 'small', 'Consensus ' + stage.consensusTimestamp);
+          for (const link of stage.links) {
+            const anchor = add(row, 'a', link.label);
+            anchor.href = link.url;
+            anchor.target = '_blank';
+            anchor.rel = 'noopener noreferrer';
+          }
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          for (const phase of phases) byId('live-' + phase).textContent = 'Unavailable';
+        }
+      }
+    }
+
+    byId('refresh-live-evidence').addEventListener('click', loadWorkbenchIntent);
+
     function renderIntentView(view) {
+      loadLiveEvidence(view);
       byId('intent-id').textContent = view.intentId;
       byId('intent-status-badge').textContent =
         view.status === 'READY_FOR_REVIEW'

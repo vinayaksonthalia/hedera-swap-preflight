@@ -3,13 +3,12 @@ import { parseDecimalToUnits } from '../preflight/units.js';
 import {
   auditEventKey, buildHoldAuditPayload, canonicalRevisionsJson, loadWorkbenchPurchaseForSettlement,
   parseConsensusTimestampNs, sha256Hex, SUPERVISED_PAYER_ACCOUNT_ID, SUPERVISED_TOPIC_ID,
-  SUPERVISED_SWAP_FEE_CEILING_HBAR, SUPERVISED_TOTAL_MAX_DEBIT_HBAR, SupervisedSettlementOrchestrator,
+  SUPERVISED_LIVE_LEDGER_PATH, SUPERVISED_SWAP_FEE_CEILING_HBAR, SUPERVISED_TOTAL_MAX_DEBIT_HBAR, SupervisedSettlementOrchestrator,
   type SupervisedHcsSubmitter, type SupervisedSwapSigner, type SupervisedAuditEventRecord, type WorkbenchPurchaseSettlementSnapshot,
 } from '../testnet/supervisedSettlement.js';
 import { createSupervisedLiveAdapters, type SupervisedLiveAdapters } from '../testnet/supervisedLiveAdapters.js';
 
 export type LiveAction = 'publish-hold' | 'settle' | 'recover-audit';
-export const LIVE_LEDGER = '.supervised-testnet.sqlite';
 const QUOTE_MAX_AGE_MS = 30_000;
 
 export function proposedLiveHold(snapshot: WorkbenchPurchaseSettlementSnapshot) {
@@ -56,7 +55,7 @@ export async function runSupervisedLive(options: {
     !Number.isSafeInteger(Number(options.generation))) return blocked('EXACT_PURCHASE_GENERATION_REQUIRED');
 
   const purchaseCreatedAtMs = Number(options.generation);
-  const ledgerPath = deps.ledgerPath ?? LIVE_LEDGER;
+  const ledgerPath = deps.ledgerPath ?? SUPERVISED_LIVE_LEDGER_PATH;
   const now = deps.now ?? Date.now;
   const load = () => fs.existsSync(options.dbPath)
     ? loadWorkbenchPurchaseForSettlement(options.dbPath, intentId) : null;
