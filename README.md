@@ -20,6 +20,8 @@ On topic `0.0.11752691`, the verified order is **HOLD #3 → swap → SETTLED #4
 | [Swap and SAUCE child transfer](https://testnet.mirrornode.hedera.com/api/v1/transactions/0.0.7314364-1796548412-113213010) | `1796548415.938347264` | 0.25176725 |
 | [SETTLED #4](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11752691/messages/4) | `1796548421.169068897` | 0.01236472 |
 
+[Recorded supervised run evidence reference](https://github.com/vinayaksonthalia/hedera-swap-preflight/blob/43048d85d455d488a3aa6ff0cc7996e4d20cccae/src/web/recordedSupervisedRun.ts)
+
 ![Workbench showing verified HOLD #3, swap, and SETTLED #4](docs/supervised-settlement-1796547937216.jpg)
 
 The offline refusal test presents a mock HOLD to the live gate and gets `LIVE_HOLD_NOT_MIRROR_CONFIRMED` and asserts zero signatures and HCS writes. The [demo script](docs/demo-script.md) shows the read-only walkthrough.
@@ -90,7 +92,7 @@ Verification uses public Mirror Node reads and the checked-in evidence reference
 - **Step 1 (Partial V2-only clearance)**: Deterministic policy and Groq `openai/gpt-oss-20b` both return **`HOLD`** (`signed: false`, `broadcast: false`).
 - **Step 2 (Explicit matching V1 clearance)**: Groq returns **`EXECUTE`** with verbatim citation `"Resolved: SaucerSwap V1 Testnet swaps restored"`, policy returns `ELIGIBLE_UNDER_POLICY`, and the quote-bound runner executes **once**:
   - **Tx Hash**: `0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb` (`nonce: 1`)
-  - **HashScan**: https://hashscan.io/testnet/transaction/0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb
+  - [Earlier live-Groq swap on HashScan](https://hashscan.io/testnet/transaction/0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb) · [Gate 4 evidence](https://github.com/vinayaksonthalia/hedera-swap-preflight/blob/43048d85d455d488a3aa6ff0cc7996e4d20cccae/docs/gate-4-evidence.md)
   - **Mirror Node / Receipt**: `SUCCESS` (`blockNumber: 43974941`, `gasUsed: 143867`, actual fee **`0.26327661 HBAR`** <= `2.5 HBAR` ceiling)
   - **Balance Delta (`0.0.11745810`)**: **`+5.554399 SAUCE`** (`5.576996 -> 11.131395 SAUCE`), HBAR `8.25510698 -> 7.89183037 HBAR`
 - **Duplicate Re-Trigger**: Re-running the exact `--execute` command immediately returns **`ALREADY_CONFIRMED`** with **`signingCalls: 0`** and **`broadcastCalls: 0`**.

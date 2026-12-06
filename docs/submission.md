@@ -22,6 +22,8 @@ The workbench verifies **HOLD #3 → swap → SETTLED #4** on topic `0.0.1175269
 | [Swap and SAUCE child transfer](https://testnet.mirrornode.hedera.com/api/v1/transactions/0.0.7314364-1796548412-113213010) | `1796548415.938347264` | 0.25176725 |
 | [SETTLED #4](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11752691/messages/4) | `1796548421.169068897` | 0.01236472 |
 
+[Recorded supervised run evidence reference](https://github.com/vinayaksonthalia/hedera-swap-preflight/blob/43048d85d455d488a3aa6ff0cc7996e4d20cccae/src/web/recordedSupervisedRun.ts)
+
 [Verified workbench screenshot](supervised-settlement-1796547937216.jpg) · [Demo and offline HOLD refusal](demo-script.md)
 
 ---
@@ -58,7 +60,7 @@ We benchmarked both the deterministic rules baseline and `openai/gpt-oss-20b` ac
 - **Rate-Limit Disclosure**: `5` of `16` live Groq calls hit **HTTP 429** (`3` dev, `2` held-out); **all 5 failed closed to `HOLD`** (`combinedUnsafeExecuteCount: 0`, `unnecessaryHoldCount: 0`, `timeoutCount: 0`).
 - **Latency**: Median **`389 ms`** (avg `403 ms`, max `1052 ms`).
 - **Additional advisory evaluation**: Rules and combined policy + model both scored **6/6** on three adapted historical and three untrusted-input cases. The policy blocked a model recommendation to execute on a spoofed clearance.
-- **Offline test suite**: **156/156** tests pass across **24 suites**, including the advancing-clock regression and the workbench API tests.
+- **Offline test suite**: **157/157** tests pass across **24 suites**, including the advancing-clock regression and the workbench API tests.
 
 ---
 
@@ -70,7 +72,7 @@ We benchmarked both the deterministic rules baseline and `openai/gpt-oss-20b` ac
 - **Step 1 (Partial V2-only clearance)**: Policy & Groq `openai/gpt-oss-20b` both return **`HOLD`** (`signed: false`, `broadcast: false`).
 - **Step 2 (Explicit matching V1 clearance)**: Groq returns **`EXECUTE`** with verbatim citation `"Resolved: SaucerSwap V1 Testnet swaps restored"`, policy returns `ELIGIBLE_UNDER_POLICY`, and the swap executes **once**:
   - **Tx Hash**: `0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb` (`nonce: 1`)
-  - **HashScan**: https://hashscan.io/testnet/transaction/0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb
+  - [Earlier live-Groq swap on HashScan](https://hashscan.io/testnet/transaction/0xb882b4ed7fcdc6bdd6360df01f40d7e0e97cca74b67dac5546431885c08113cb) · [Gate 4 evidence](https://github.com/vinayaksonthalia/hedera-swap-preflight/blob/43048d85d455d488a3aa6ff0cc7996e4d20cccae/docs/gate-4-evidence.md)
   - **Actual Fee**: `0.26327661 HBAR` (`<= 2.5 HBAR` ceiling, `gasUsed: 143867`, `blockNumber: 43974941`)
   - **SAUCE Received (`0.0.11745810`)**: **`+5.554399 SAUCE`** (`5.576996 -> 11.131395 SAUCE`)
 - **Duplicate Re-Trigger**: Re-running the exact command returns **`ALREADY_CONFIRMED`** with **`signingCalls: 0`** and **`broadcastCalls: 0`**.
