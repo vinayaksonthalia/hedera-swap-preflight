@@ -23,7 +23,7 @@ body { margin: 0; }
 .shell { width: min(100% - 60px, 1120px); margin-inline: auto; }
 .site-bar { min-height: 74px; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); }
 .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); text-decoration: none; font-size: .9rem; letter-spacing: -.02em; font-weight: 720; }
-.mark { display: grid; place-items: center; width: 33px; height: 33px; flex: none; border-radius: 50%; background: var(--violet); color: white; font-size: 1.16rem; }
+.mark { display: block; width: 33px; height: 33px; flex: none; border-radius: 8px; }
 .nav-link { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding-inline: 13px; border: 1px solid var(--line); border-radius: 999px; color: var(--violet); text-decoration: none; font-size: .84rem; font-weight: 650; white-space: nowrap; }
 .nav-link:hover, .text-link:hover { text-decoration: underline; text-underline-offset: 4px; }
 .primary { display: inline-flex; align-items: center; justify-content: center; gap: 12px; min-height: 48px; padding: 7px 18px; background: #17131a; color: white; border: 0; border-radius: 999px; text-decoration: none; font: inherit; font-size: .9rem; font-weight: 700; }

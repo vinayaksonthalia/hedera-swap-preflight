@@ -292,6 +292,7 @@ export function createWorkbenchServer(options?: {
   const landingHtmlPath = resolveHtmlPath('landing.html');
   const workbenchHtmlPath = resolveHtmlPath('index.html');
   const sharedCssPath = resolveHtmlPath('shared.css');
+  const logoPath = resolveHtmlPath('preflight-logo.png');
   const workbenchDbPath = options?.workbenchDbPath ?? WORKBENCH_INTENT_DB_PATH;
 
   return http.createServer(async (req, res) => {
@@ -303,6 +304,13 @@ export function createWorkbenchServer(options?: {
         const html = fs.readFileSync(urlPath === '/' ? landingHtmlPath : workbenchHtmlPath, 'utf8');
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && urlPath === '/preflight-logo.png') {
+        const logo = fs.readFileSync(logoPath);
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.end(logo);
         return;
       }
 
