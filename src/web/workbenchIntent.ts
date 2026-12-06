@@ -70,6 +70,15 @@ export const WORKBENCH_PINNED_ROUTE: RouteIdentity = {
 
 export type WorkbenchIntentStatus = 'NOT_STARTED' | 'HELD' | 'READY_FOR_REVIEW';
 
+export interface ClearedEvidenceEntry {
+  incidentId: string;
+  revision: number;
+  noticeId: string;
+  sourceId: string;
+  title: string;
+  citation: string;
+}
+
 export interface WorkbenchIntentView {
   intentId: string;
   status: WorkbenchIntentStatus;
@@ -83,10 +92,13 @@ export interface WorkbenchIntentView {
   activeIncidentId: string | null;
   activeIncidentIds: string[];
   clearedIncidentIds: string[];
+  clearedEvidences: ClearedEvidenceEntry[];
+  stateVersion: number;
   advisoryCleared: boolean;
   clearanceExpiresAtMs: number | null;
   duplicateIgnored?: boolean;
   modelUnavailable?: boolean;
+  superseded?: boolean;
   stalePreflight?: boolean;
   staleReason?: string | null;
   recoveryAction?: string | null;
@@ -125,6 +137,8 @@ interface WorkbenchMetaRow {
   max_quote_age_ms: number | null;
   active_incident_ids_json?: string | null;
   cleared_incident_ids_json?: string | null;
+  cleared_evidences_json?: string | null;
+  state_version?: number | null;
 }
 
 function ensureMetaTable(db: DatabaseSync): void {
@@ -138,7 +152,9 @@ function ensureMetaTable(db: DatabaseSync): void {
       quote_quoted_at_ms INTEGER,
       max_quote_age_ms INTEGER,
       active_incident_ids_json TEXT,
-      cleared_incident_ids_json TEXT
+      cleared_incident_ids_json TEXT,
+      cleared_evidences_json TEXT,
+      state_version INTEGER NOT NULL DEFAULT 1
     );
   `);
   const cols = db
@@ -157,20 +173,35 @@ function ensureMetaTable(db: DatabaseSync): void {
   if (!names.has('cleared_incident_ids_json')) {
     db.exec('ALTER TABLE workbench_intent_meta ADD COLUMN cleared_incident_ids_json TEXT;');
   }
+  if (!names.has('cleared_evidences_json')) {
+    db.exec('ALTER TABLE workbench_intent_meta ADD COLUMN cleared_evidences_json TEXT;');
+  }
+  if (!names.has('state_version')) {
+    db.exec('ALTER TABLE workbench_intent_meta ADD COLUMN state_version INTEGER NOT NULL DEFAULT 1;');
+  }
 }
 
 function saveWorkbenchMeta(
   dbPath: string,
-  meta: WorkbenchMetaRow
+  meta: WorkbenchMetaRow,
+  options?: { resetStateVersion?: boolean }
 ): void {
   const db = new DatabaseSync(dbPath);
   try {
     ensureMetaTable(db);
+    const prev = db
+      .prepare('SELECT state_version FROM workbench_intent_meta WHERE intent_id = ?')
+      .get(meta.intent_id) as { state_version?: number } | undefined;
+    const nextVersion = options?.resetStateVersion
+      ? 1
+      : (meta.state_version ?? ((prev?.state_version ?? 0) + 1));
+
     db.prepare(
       `INSERT INTO workbench_intent_meta (
         intent_id, source_label, evidence_text, expected_sauce_out, estimated_fee_hbar,
-        quote_quoted_at_ms, max_quote_age_ms, active_incident_ids_json, cleared_incident_ids_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        quote_quoted_at_ms, max_quote_age_ms, active_incident_ids_json, cleared_incident_ids_json,
+        cleared_evidences_json, state_version
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(intent_id) DO UPDATE SET
         source_label = excluded.source_label,
         evidence_text = excluded.evidence_text,
@@ -179,7 +210,9 @@ function saveWorkbenchMeta(
         quote_quoted_at_ms = excluded.quote_quoted_at_ms,
         max_quote_age_ms = excluded.max_quote_age_ms,
         active_incident_ids_json = COALESCE(excluded.active_incident_ids_json, workbench_intent_meta.active_incident_ids_json),
-        cleared_incident_ids_json = COALESCE(excluded.cleared_incident_ids_json, workbench_intent_meta.cleared_incident_ids_json)`
+        cleared_incident_ids_json = COALESCE(excluded.cleared_incident_ids_json, workbench_intent_meta.cleared_incident_ids_json),
+        cleared_evidences_json = COALESCE(excluded.cleared_evidences_json, workbench_intent_meta.cleared_evidences_json),
+        state_version = excluded.state_version`
     ).run(
       meta.intent_id,
       meta.source_label,
@@ -189,8 +222,136 @@ function saveWorkbenchMeta(
       meta.quote_quoted_at_ms,
       meta.max_quote_age_ms,
       meta.active_incident_ids_json ?? null,
-      meta.cleared_incident_ids_json ?? null
+      meta.cleared_incident_ids_json ?? null,
+      meta.cleared_evidences_json ?? null,
+      nextVersion
     );
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Atomically checks expectedCreatedAtMs and expectedStateVersion inside BEGIN IMMEDIATE
+ * before committing both intents/intent_timeline and workbench_intent_meta.
+ * If another update superseded the state while async work was in flight, aborts with zero writes.
+ */
+function commitGuardedTransition(
+  dbPath: string,
+  params: {
+    expectedCreatedAtMs: number;
+    expectedStateVersion: number;
+    state: IntentRecord['state'];
+    activeIncidentId: string | null;
+    lastRevision: number | null;
+    incidentRevisions: Record<string, number>;
+    advisoryCleared: boolean;
+    clearanceEvidence: IntentRecord['clearanceEvidence'];
+    clearanceExpiresAtMs: number | null;
+    reasons: string[];
+    stepLabel: string;
+    provenanceLabel: string;
+    nowMs: number;
+    meta: WorkbenchMetaRow;
+  }
+): { committed: true } | { committed: false } {
+  const db = new DatabaseSync(dbPath);
+  try {
+    ensureMetaTable(db);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const curIntent = db
+        .prepare('SELECT created_at_ms FROM intents WHERE intent_id = ?')
+        .get(WORKBENCH_INTENT_ID) as { created_at_ms?: number } | undefined;
+      const curMeta = db
+        .prepare('SELECT state_version FROM workbench_intent_meta WHERE intent_id = ?')
+        .get(WORKBENCH_INTENT_ID) as { state_version?: number } | undefined;
+
+      if (
+        !curIntent ||
+        curIntent.created_at_ms !== params.expectedCreatedAtMs ||
+        (curMeta?.state_version ?? 1) !== params.expectedStateVersion
+      ) {
+        db.exec('ROLLBACK');
+        return { committed: false };
+      }
+
+      db.prepare(
+        `UPDATE intents
+         SET state = ?, active_incident_id = ?, last_revision = ?,
+             incident_revisions_json = ?, advisory_cleared = ?,
+             clearance_evidence_json = ?, clearance_expires_at_ms = ?,
+             policy_reasons_json = ?, updated_at_ms = ?
+         WHERE intent_id = ?`
+      ).run(
+        params.state,
+        params.activeIncidentId,
+        params.lastRevision,
+        JSON.stringify(params.incidentRevisions),
+        params.advisoryCleared ? 1 : 0,
+        params.clearanceEvidence ? JSON.stringify(params.clearanceEvidence) : null,
+        params.clearanceExpiresAtMs,
+        JSON.stringify(params.reasons),
+        params.nowMs,
+        WORKBENCH_INTENT_ID
+      );
+
+      db.prepare(
+        `INSERT INTO intent_timeline (
+          intent_id, step_label, provenance_label, settlement_mode, state,
+          reasons_json, signing_calls, broadcast_calls, at_ms
+        ) VALUES (?, ?, ?, 'READ_ONLY_WORKBENCH', ?, ?, 0, 0, ?)`
+      ).run(
+        WORKBENCH_INTENT_ID,
+        params.stepLabel,
+        params.provenanceLabel,
+        params.state,
+        JSON.stringify(params.reasons),
+        params.nowMs
+      );
+
+      const nextVersion = params.expectedStateVersion + 1;
+      db.prepare(
+        `INSERT INTO workbench_intent_meta (
+          intent_id, source_label, evidence_text, expected_sauce_out, estimated_fee_hbar,
+          quote_quoted_at_ms, max_quote_age_ms, active_incident_ids_json, cleared_incident_ids_json,
+          cleared_evidences_json, state_version
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(intent_id) DO UPDATE SET
+          source_label = excluded.source_label,
+          evidence_text = excluded.evidence_text,
+          expected_sauce_out = excluded.expected_sauce_out,
+          estimated_fee_hbar = excluded.estimated_fee_hbar,
+          quote_quoted_at_ms = excluded.quote_quoted_at_ms,
+          max_quote_age_ms = excluded.max_quote_age_ms,
+          active_incident_ids_json = COALESCE(excluded.active_incident_ids_json, workbench_intent_meta.active_incident_ids_json),
+          cleared_incident_ids_json = COALESCE(excluded.cleared_incident_ids_json, workbench_intent_meta.cleared_incident_ids_json),
+          cleared_evidences_json = COALESCE(excluded.cleared_evidences_json, workbench_intent_meta.cleared_evidences_json),
+          state_version = excluded.state_version`
+      ).run(
+        params.meta.intent_id,
+        params.meta.source_label,
+        params.meta.evidence_text,
+        params.meta.expected_sauce_out,
+        params.meta.estimated_fee_hbar,
+        params.meta.quote_quoted_at_ms,
+        params.meta.max_quote_age_ms,
+        params.meta.active_incident_ids_json ?? null,
+        params.meta.cleared_incident_ids_json ?? null,
+        params.meta.cleared_evidences_json ?? null,
+        nextVersion
+      );
+
+      db.exec('COMMIT');
+      return { committed: true };
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback error
+      }
+      throw err;
+    }
   } finally {
     db.close();
   }
@@ -294,6 +455,18 @@ function parseIncidentList(raw: string | null | undefined): string[] {
   }
 }
 
+function parseClearedEvidences(
+  raw: string | null | undefined
+): ClearedEvidenceEntry[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as ClearedEvidenceEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 function toView(
   intent: IntentRecord | null,
   timeline: IntentTimelineEntry[],
@@ -301,6 +474,7 @@ function toView(
   overrides?: {
     duplicateIgnored?: boolean;
     modelUnavailable?: boolean;
+    superseded?: boolean;
     stalePreflight?: boolean;
     staleReason?: string | null;
     recoveryAction?: string | null;
@@ -322,8 +496,11 @@ function toView(
       activeIncidentId: null,
       activeIncidentIds: [],
       clearedIncidentIds: [],
+      clearedEvidences: [],
+      stateVersion: 1,
       advisoryCleared: false,
       clearanceExpiresAtMs: null,
+      superseded: overrides?.superseded,
       stalePreflight: false,
       staleReason: null,
       recoveryAction: null,
@@ -337,6 +514,8 @@ function toView(
       ? [intent.activeIncidentId]
       : [];
   const clearedIncidentIds = parseIncidentList(meta?.cleared_incident_ids_json);
+  const clearedEvidences = parseClearedEvidences(meta?.cleared_evidences_json);
+  const stateVersion = meta?.state_version ?? 1;
 
   const baseReady =
     intent.advisoryCleared &&
@@ -366,10 +545,13 @@ function toView(
     activeIncidentId: intent.activeIncidentId,
     activeIncidentIds,
     clearedIncidentIds,
+    clearedEvidences,
+    stateVersion,
     advisoryCleared: ready ? intent.advisoryCleared : false,
     clearanceExpiresAtMs: intent.clearanceExpiresAtMs,
     duplicateIgnored: overrides?.duplicateIgnored,
     modelUnavailable: overrides?.modelUnavailable,
+    superseded: overrides?.superseded,
     stalePreflight,
     staleReason,
     recoveryAction:
@@ -596,8 +778,9 @@ export function startWorkbenchDemoIntent(
           'DEMO-INC-V1-002',
         ]),
         cleared_incident_ids_json: JSON.stringify([]),
+        cleared_evidences_json: JSON.stringify([]),
       };
-      saveWorkbenchMeta(dbPath, meta);
+      saveWorkbenchMeta(dbPath, meta, { resetStateVersion: true });
       return toView(
         updated,
         store.getTimeline(WORKBENCH_INTENT_ID),
@@ -646,8 +829,9 @@ export function startWorkbenchDemoIntent(
       max_quote_age_ms: null,
       active_incident_ids_json: JSON.stringify(['DEMO-INC-V1-001']),
       cleared_incident_ids_json: JSON.stringify([]),
+      cleared_evidences_json: JSON.stringify([]),
     };
-    saveWorkbenchMeta(dbPath, meta);
+    saveWorkbenchMeta(dbPath, meta, { resetStateVersion: true });
 
     return toView(updated, store.getTimeline(WORKBENCH_INTENT_ID), meta, undefined, nowMs);
   } finally {
@@ -851,6 +1035,10 @@ export async function evaluateWorkbenchIntentUpdate(
       return toView(updated, store.getTimeline(WORKBENCH_INTENT_ID), meta, undefined, nowMs);
     }
 
+    let resolvedNextRevisions: Record<string, number> | null = null;
+    let resolvedNextCleared: string[] | null = null;
+    let resolvedNextClearedEvidences: ClearedEvidenceEntry[] | null = null;
+
     if (
       params.kind === 'resolve_incident_1' ||
       params.kind === 'resolve_incident_2'
@@ -870,8 +1058,25 @@ export async function evaluateWorkbenchIntentUpdate(
         existingMeta?.cleared_incident_ids_json
       );
 
-      // Older or duplicate revision must NEVER clear an open incident or produce readiness.
+      // Older or duplicate revision must NEVER clear an open incident or overwrite a valid READY_FOR_REVIEW.
       if (incomingRev <= prevRev) {
+        const alreadyValidReady =
+          intent.advisoryCleared &&
+          intent.activeIncidentId === null &&
+          intent.state !== 'HELD' &&
+          computeStaleReason(intent, existingMeta, nowMs) === null;
+        if (alreadyValidReady) {
+          return toView(
+            intent,
+            store.getTimeline(WORKBENCH_INTENT_ID),
+            existingMeta,
+            {
+              duplicateIgnored: true,
+              errorReason: 'STALE_OR_DUPLICATE_REVISION',
+            },
+            nowMs
+          );
+        }
         const updated = store.transitionAndAppendTimeline({
           intentId: WORKBENCH_INTENT_ID,
           state: 'HELD',
@@ -892,10 +1097,26 @@ export async function evaluateWorkbenchIntentUpdate(
           broadcastCalls: 0,
           nowMs,
         });
+        saveWorkbenchMeta(dbPath, {
+          intent_id: WORKBENCH_INTENT_ID,
+          source_label:
+            existingMeta?.source_label ?? 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+          evidence_text: existingMeta?.evidence_text ?? null,
+          expected_sauce_out: existingMeta?.expected_sauce_out ?? null,
+          estimated_fee_hbar: existingMeta?.estimated_fee_hbar ?? null,
+          quote_quoted_at_ms: existingMeta?.quote_quoted_at_ms ?? null,
+          max_quote_age_ms: existingMeta?.max_quote_age_ms ?? null,
+          active_incident_ids_json:
+            existingMeta?.active_incident_ids_json ?? '[]',
+          cleared_incident_ids_json:
+            existingMeta?.cleared_incident_ids_json ?? '[]',
+          cleared_evidences_json:
+            existingMeta?.cleared_evidences_json ?? '[]',
+        });
         return toView(
           updated,
           store.getTimeline(WORKBENCH_INTENT_ID),
-          existingMeta,
+          loadWorkbenchMeta(dbPath, WORKBENCH_INTENT_ID),
           { errorReason: 'STALE_OR_DUPLICATE_REVISION' },
           nowMs
         );
@@ -916,6 +1137,27 @@ export async function evaluateWorkbenchIntentUpdate(
         targetIncidentId === 'DEMO-INC-V1-001'
           ? 'Resolved DEMO-INC-V1-001: SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swap routing restored.'
           : 'Resolved DEMO-INC-V1-002: Hedera Testnet relay congestion affecting 0.0.19264 swaps cleared.';
+
+      const newClearedEntry: ClearedEvidenceEntry = {
+        incidentId: targetIncidentId,
+        revision: incomingRev,
+        noticeId:
+          targetIncidentId === 'DEMO-INC-V1-001'
+            ? 'WORKBENCH-REPLAY-CLEARANCE-001'
+            : 'WORKBENCH-REPLAY-CLEARANCE-002',
+        sourceId: 'operator-reviewed',
+        title:
+          targetIncidentId === 'DEMO-INC-V1-001'
+            ? 'Incident DEMO-INC-V1-001 resolved on SaucerSwap V1 Router'
+            : 'Incident DEMO-INC-V1-002 testnet relay congestion cleared',
+        citation: evidenceText,
+      };
+      const nextClearedEvidences = [
+        ...parseClearedEvidences(existingMeta?.cleared_evidences_json).filter(
+          (e) => e.incidentId !== targetIncidentId
+        ),
+        newClearedEntry,
+      ];
 
       // If other incidents remain open, MUST stay HELD!
       if (remainingActive.length > 0) {
@@ -949,37 +1191,61 @@ export async function evaluateWorkbenchIntentUpdate(
           max_quote_age_ms: null,
           active_incident_ids_json: JSON.stringify(remainingActive),
           cleared_incident_ids_json: JSON.stringify(nextCleared),
+          cleared_evidences_json: JSON.stringify(nextClearedEvidences),
         };
         saveWorkbenchMeta(dbPath, meta);
         return toView(
           updated,
           store.getTimeline(WORKBENCH_INTENT_ID),
-          meta,
+          loadWorkbenchMeta(dbPath, WORKBENCH_INTENT_ID),
           undefined,
           nowMs
         );
       }
 
-      // All open incidents cleared: update metadata & incidentRevisions, then fall through
-      // to full purchase reevaluation (Groq + evaluateAdvisoryState + quote + simulation + fee + expiry).
-      intent.incidentRevisions = nextRevisions;
-      intent.activeIncidentId = null;
-      const preReadyMeta: WorkbenchMetaRow = {
-        intent_id: WORKBENCH_INTENT_ID,
-        source_label: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
-        evidence_text: evidenceText,
-        expected_sauce_out: null,
-        estimated_fee_hbar: null,
-        quote_quoted_at_ms: null,
-        max_quote_age_ms: null,
-        active_incident_ids_json: JSON.stringify([]),
-        cleared_incident_ids_json: JSON.stringify(nextCleared),
-      };
-      saveWorkbenchMeta(dbPath, preReadyMeta);
+      // All open incidents cleared: keep pending clearances in memory until after
+      // async Groq/quote/simulation completes and commit atomically via commitGuardedTransition.
+      resolvedNextRevisions = nextRevisions;
+      resolvedNextCleared = nextCleared;
+      resolvedNextClearedEvidences = nextClearedEvidences;
     }
 
     // kind === 'operator_replay' (or final resolve_incident_1/2 with 0 remaining active incidents)
-    const purchaseCreatedAtMs = intent.createdAtMs;
+    const expectedCreatedAtMs = intent.createdAtMs;
+    const expectedStateVersion = existingMeta?.state_version ?? 1;
+    const pendingIncidentRevisions =
+      resolvedNextRevisions ?? intent.incidentRevisions;
+    const pendingClearedIncidents =
+      resolvedNextCleared ??
+      parseIncidentList(existingMeta?.cleared_incident_ids_json);
+    const pendingClearedEvidences =
+      resolvedNextClearedEvidences ??
+      parseClearedEvidences(existingMeta?.cleared_evidences_json);
+
+    const buildSupersededView = () => {
+      const currentIntent = store.getIntent(WORKBENCH_INTENT_ID);
+      const currentMeta = loadWorkbenchMeta(dbPath, WORKBENCH_INTENT_ID);
+      const currentTimeline = currentIntent
+        ? store.getTimeline(WORKBENCH_INTENT_ID)
+        : [];
+      const reason =
+        !currentIntent || currentIntent.createdAtMs !== expectedCreatedAtMs
+          ? 'STALE_PURCHASE_SUPERSEDED'
+          : 'ADVISORY_STATE_SUPERSEDED';
+      return toView(
+        currentIntent,
+        currentTimeline,
+        currentMeta,
+        {
+          superseded: true,
+          stalePreflight: true,
+          staleReason: reason,
+          recoveryAction: WORKBENCH_RECOVERY_ACTION,
+          errorReason: reason,
+        },
+        readNow()
+      );
+    };
     const staleIfAlreadyReady =
       intent.advisoryCleared && intent.activeIncidentId === null && intent.state !== 'HELD'
         ? computeStaleReason(intent, existingMeta, nowMs)
@@ -1080,8 +1346,21 @@ export async function evaluateWorkbenchIntentUpdate(
 
     if (!modelRes.valid || modelRes.recommendation !== 'EXECUTE') {
       const reason = modelRes.validationError ?? 'MODEL_HOLD';
-      const updated = store.transitionAndAppendTimeline({
-        intentId: WORKBENCH_INTENT_ID,
+      const meta: WorkbenchMetaRow = {
+        intent_id: WORKBENCH_INTENT_ID,
+        source_label: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+        evidence_text: reason,
+        expected_sauce_out: null,
+        estimated_fee_hbar: null,
+        quote_quoted_at_ms: null,
+        max_quote_age_ms: null,
+        active_incident_ids_json: existingMeta?.active_incident_ids_json ?? '[]',
+        cleared_incident_ids_json: existingMeta?.cleared_incident_ids_json ?? '[]',
+        cleared_evidences_json: existingMeta?.cleared_evidences_json ?? '[]',
+      };
+      const tx = commitGuardedTransition(dbPath, {
+        expectedCreatedAtMs,
+        expectedStateVersion,
         state: 'HELD',
         activeIncidentId: intent.activeIncidentId ?? 'DEMO-INC-V1-001',
         lastRevision: intent.lastRevision,
@@ -1092,25 +1371,21 @@ export async function evaluateWorkbenchIntentUpdate(
         reasons: [reason],
         stepLabel: 'OPERATOR_REPLAY_MODEL_HOLD',
         provenanceLabel: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
-        settlementMode: 'READ_ONLY_WORKBENCH',
-        signingCalls: 0,
-        broadcastCalls: 0,
-        nowMs,
+        nowMs: readNow(),
+        meta,
       });
-      const meta: WorkbenchMetaRow = {
-        intent_id: WORKBENCH_INTENT_ID,
-        source_label: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
-        evidence_text: reason,
-        expected_sauce_out: null,
-        estimated_fee_hbar: null,
-        quote_quoted_at_ms: null,
-        max_quote_age_ms: null,
-      };
-      saveWorkbenchMeta(dbPath, meta);
-      return toView(updated, store.getTimeline(WORKBENCH_INTENT_ID), meta, {
-        modelUnavailable: !modelRes.valid,
-        errorReason: reason,
-      });
+      if (!tx.committed) {
+        return buildSupersededView();
+      }
+      return toView(
+        store.getIntent(WORKBENCH_INTENT_ID),
+        store.getTimeline(WORKBENCH_INTENT_ID),
+        loadWorkbenchMeta(dbPath, WORKBENCH_INTENT_ID),
+        {
+          modelUnavailable: !modelRes.valid,
+          errorReason: reason,
+        }
+      );
     }
 
     const evalRes = evaluateAdvisoryState({
@@ -1124,8 +1399,22 @@ export async function evaluateWorkbenchIntentUpdate(
     });
 
     if (evalRes.privateOutcome !== 'ELIGIBLE_UNDER_POLICY') {
-      const updated = store.transitionAndAppendTimeline({
-        intentId: WORKBENCH_INTENT_ID,
+      const fallbackMeta: WorkbenchMetaRow = {
+        intent_id: WORKBENCH_INTENT_ID,
+        source_label:
+          existingMeta?.source_label ?? 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+        evidence_text: existingMeta?.evidence_text ?? null,
+        expected_sauce_out: null,
+        estimated_fee_hbar: null,
+        quote_quoted_at_ms: null,
+        max_quote_age_ms: null,
+        active_incident_ids_json: existingMeta?.active_incident_ids_json ?? '[]',
+        cleared_incident_ids_json: existingMeta?.cleared_incident_ids_json ?? '[]',
+        cleared_evidences_json: existingMeta?.cleared_evidences_json ?? '[]',
+      };
+      const tx = commitGuardedTransition(dbPath, {
+        expectedCreatedAtMs,
+        expectedStateVersion,
         state: 'HELD',
         activeIncidentId: intent.activeIncidentId ?? 'DEMO-INC-V1-001',
         lastRevision: intent.lastRevision,
@@ -1136,15 +1425,16 @@ export async function evaluateWorkbenchIntentUpdate(
         reasons: evalRes.reasonCodes,
         stepLabel: 'OPERATOR_REPLAY_POLICY_HOLD',
         provenanceLabel: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
-        settlementMode: 'READ_ONLY_WORKBENCH',
-        signingCalls: 0,
-        broadcastCalls: 0,
-        nowMs,
+        nowMs: readNow(),
+        meta: fallbackMeta,
       });
+      if (!tx.committed) {
+        return buildSupersededView();
+      }
       return toView(
-        updated,
+        store.getIntent(WORKBENCH_INTENT_ID),
         store.getTimeline(WORKBENCH_INTENT_ID),
-        existingMeta
+        loadWorkbenchMeta(dbPath, WORKBENCH_INTENT_ID)
       );
     }
 
@@ -1177,8 +1467,22 @@ export async function evaluateWorkbenchIntentUpdate(
           });
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
-      const updated = store.transitionAndAppendTimeline({
-        intentId: WORKBENCH_INTENT_ID,
+      const fallbackMeta: WorkbenchMetaRow = {
+        intent_id: WORKBENCH_INTENT_ID,
+        source_label:
+          existingMeta?.source_label ?? 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+        evidence_text: existingMeta?.evidence_text ?? null,
+        expected_sauce_out: null,
+        estimated_fee_hbar: null,
+        quote_quoted_at_ms: null,
+        max_quote_age_ms: null,
+        active_incident_ids_json: existingMeta?.active_incident_ids_json ?? '[]',
+        cleared_incident_ids_json: existingMeta?.cleared_incident_ids_json ?? '[]',
+        cleared_evidences_json: existingMeta?.cleared_evidences_json ?? '[]',
+      };
+      const tx = commitGuardedTransition(dbPath, {
+        expectedCreatedAtMs,
+        expectedStateVersion,
         state: 'HELD',
         activeIncidentId: intent.activeIncidentId ?? 'DEMO-INC-V1-001',
         lastRevision: intent.lastRevision,
@@ -1189,14 +1493,18 @@ export async function evaluateWorkbenchIntentUpdate(
         reasons: [`QUOTE_OR_SIMULATION_FAILED: ${reason}`],
         stepLabel: 'OPERATOR_REPLAY_PREFLIGHT_HOLD',
         provenanceLabel: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
-        settlementMode: 'READ_ONLY_WORKBENCH',
-        signingCalls: 0,
-        broadcastCalls: 0,
-        nowMs,
+        nowMs: readNow(),
+        meta: fallbackMeta,
       });
-      return toView(updated, store.getTimeline(WORKBENCH_INTENT_ID), existingMeta, {
-        errorReason: reason,
-      });
+      if (!tx.committed) {
+        return buildSupersededView();
+      }
+      return toView(
+        store.getIntent(WORKBENCH_INTENT_ID),
+        store.getTimeline(WORKBENCH_INTENT_ID),
+        loadWorkbenchMeta(dbPath, WORKBENCH_INTENT_ID),
+        { errorReason: reason }
+      );
     }
 
     const feeCeilingWei = parseDecimalToUnits(WORKBENCH_FEE_CEILING_HBAR, 18);
@@ -1205,8 +1513,22 @@ export async function evaluateWorkbenchIntentUpdate(
       const reason = !simulation.succeeded
         ? `SIMULATION_FAILED: ${simulation.reason}`
         : 'FEE_CEILING_EXCEEDED';
-      const updated = store.transitionAndAppendTimeline({
-        intentId: WORKBENCH_INTENT_ID,
+      const fallbackMeta: WorkbenchMetaRow = {
+        intent_id: WORKBENCH_INTENT_ID,
+        source_label:
+          existingMeta?.source_label ?? 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+        evidence_text: existingMeta?.evidence_text ?? null,
+        expected_sauce_out: null,
+        estimated_fee_hbar: null,
+        quote_quoted_at_ms: null,
+        max_quote_age_ms: null,
+        active_incident_ids_json: existingMeta?.active_incident_ids_json ?? '[]',
+        cleared_incident_ids_json: existingMeta?.cleared_incident_ids_json ?? '[]',
+        cleared_evidences_json: existingMeta?.cleared_evidences_json ?? '[]',
+      };
+      const tx = commitGuardedTransition(dbPath, {
+        expectedCreatedAtMs,
+        expectedStateVersion,
         state: 'HELD',
         activeIncidentId: intent.activeIncidentId ?? 'DEMO-INC-V1-001',
         lastRevision: intent.lastRevision,
@@ -1217,39 +1539,24 @@ export async function evaluateWorkbenchIntentUpdate(
         reasons: [reason],
         stepLabel: 'OPERATOR_REPLAY_PREFLIGHT_HOLD',
         provenanceLabel: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
-        settlementMode: 'READ_ONLY_WORKBENCH',
-        signingCalls: 0,
-        broadcastCalls: 0,
-        nowMs,
+        nowMs: readNow(),
+        meta: fallbackMeta,
       });
-      return toView(updated, store.getTimeline(WORKBENCH_INTENT_ID), existingMeta, {
-        errorReason: reason,
-      });
-    }
-
-    // Re-read intent & clock after async Groq/quote/simulation to prevent
-    // in-flight race overwrites or persisting stale READY_FOR_REVIEW.
-    const latestIntent = store.getIntent(WORKBENCH_INTENT_ID);
-    if (!latestIntent || latestIntent.createdAtMs !== purchaseCreatedAtMs) {
-      const currentMeta = loadWorkbenchMeta(dbPath, WORKBENCH_INTENT_ID);
+      if (!tx.committed) {
+        return buildSupersededView();
+      }
       return toView(
-        latestIntent,
-        latestIntent ? store.getTimeline(WORKBENCH_INTENT_ID) : [],
-        currentMeta,
-        {
-          stalePreflight: true,
-          staleReason: 'STALE_PURCHASE_SUPERSEDED',
-          recoveryAction: WORKBENCH_RECOVERY_ACTION,
-          errorReason: 'STALE_PURCHASE_SUPERSEDED',
-        },
-        readNow()
+        store.getIntent(WORKBENCH_INTENT_ID),
+        store.getTimeline(WORKBENCH_INTENT_ID),
+        loadWorkbenchMeta(dbPath, WORKBENCH_INTENT_ID),
+        { errorReason: reason }
       );
     }
 
     const postAsyncNowMs = readNow();
     const clearanceExpiresAtMs = nowMs + WORKBENCH_CLEARANCE_TTL_MS;
     const inFlightStaleReason =
-      postAsyncNowMs >= latestIntent.expiryMs
+      postAsyncNowMs >= intent.expiryMs
         ? 'INTENT_EXPIRED'
         : postAsyncNowMs >= clearanceExpiresAtMs
           ? 'CLEARANCE_EXPIRED'
@@ -1259,23 +1566,6 @@ export async function evaluateWorkbenchIntentUpdate(
             : null;
 
     if (inFlightStaleReason !== null) {
-      const updated = store.transitionAndAppendTimeline({
-        intentId: WORKBENCH_INTENT_ID,
-        state: 'HELD',
-        activeIncidentId: latestIntent.activeIncidentId ?? 'DEMO-INC-V1-001',
-        lastRevision: latestIntent.lastRevision,
-        incidentRevisions: latestIntent.incidentRevisions,
-        advisoryCleared: false,
-        clearanceEvidence: null,
-        clearanceExpiresAtMs: null,
-        reasons: [inFlightStaleReason],
-        stepLabel: 'OPERATOR_REPLAY_INFLIGHT_EXPIRED_HOLD',
-        provenanceLabel: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
-        settlementMode: 'READ_ONLY_WORKBENCH',
-        signingCalls: 0,
-        broadcastCalls: 0,
-        nowMs: postAsyncNowMs,
-      });
       const meta: WorkbenchMetaRow = {
         intent_id: WORKBENCH_INTENT_ID,
         source_label: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
@@ -1284,12 +1574,33 @@ export async function evaluateWorkbenchIntentUpdate(
         estimated_fee_hbar: null,
         quote_quoted_at_ms: null,
         max_quote_age_ms: null,
+        active_incident_ids_json: existingMeta?.active_incident_ids_json ?? '[]',
+        cleared_incident_ids_json: existingMeta?.cleared_incident_ids_json ?? '[]',
+        cleared_evidences_json: existingMeta?.cleared_evidences_json ?? '[]',
       };
-      saveWorkbenchMeta(dbPath, meta);
-      return toView(
-        updated,
-        store.getTimeline(WORKBENCH_INTENT_ID),
+      const tx = commitGuardedTransition(dbPath, {
+        expectedCreatedAtMs,
+        expectedStateVersion,
+        state: 'HELD',
+        activeIncidentId: intent.activeIncidentId ?? 'DEMO-INC-V1-001',
+        lastRevision: intent.lastRevision,
+        incidentRevisions: intent.incidentRevisions,
+        advisoryCleared: false,
+        clearanceEvidence: null,
+        clearanceExpiresAtMs: null,
+        reasons: [inFlightStaleReason],
+        stepLabel: 'OPERATOR_REPLAY_INFLIGHT_EXPIRED_HOLD',
+        provenanceLabel: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+        nowMs: postAsyncNowMs,
         meta,
+      });
+      if (!tx.committed) {
+        return buildSupersededView();
+      }
+      return toView(
+        store.getIntent(WORKBENCH_INTENT_ID),
+        store.getTimeline(WORKBENCH_INTENT_ID),
+        loadWorkbenchMeta(dbPath, WORKBENCH_INTENT_ID),
         {
           stalePreflight: true,
           staleReason: inFlightStaleReason,
@@ -1305,55 +1616,88 @@ export async function evaluateWorkbenchIntentUpdate(
     const citation =
       modelRes.parsed?.supportingText[0] ?? clearanceNotice.body;
 
-    const updated = store.transitionAndAppendTimeline({
-      intentId: WORKBENCH_INTENT_ID,
-      state: 'CREATED',
-      activeIncidentId: null,
-      lastRevision: 3,
-      incidentRevisions: {
-        ...latestIntent.incidentRevisions,
-        'DEMO-INC-V1-001': 3,
-      },
-      advisoryCleared: true,
-      clearanceEvidence: {
-        clearedIncidentIds: ['DEMO-INC-V1-001'],
-        noticeIds: [clearanceNotice.noticeId],
-        revisions: { 'DEMO-INC-V1-001': 3 },
-        clearedAtMs: postAsyncNowMs,
-      },
-      clearanceExpiresAtMs,
-      reasons: ['EXPLICIT_MATCHING_CLEARANCE', 'READY_FOR_REVIEW'],
-      stepLabel: 'OPERATOR_REPLAY_READY_FOR_REVIEW',
-      provenanceLabel: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
-      settlementMode: 'READ_ONLY_WORKBENCH',
-      signingCalls: 0,
-      broadcastCalls: 0,
-      nowMs: postAsyncNowMs,
-    });
-
-    const refreshedMeta = loadWorkbenchMeta(dbPath, WORKBENCH_INTENT_ID);
+    const isMultiResolve =
+      params.kind === 'resolve_incident_1' ||
+      params.kind === 'resolve_incident_2';
     const finalCleared =
-      params.kind === 'resolve_incident_1' || params.kind === 'resolve_incident_2'
-        ? parseIncidentList(refreshedMeta?.cleared_incident_ids_json)
+      isMultiResolve && pendingClearedIncidents.length > 0
+        ? pendingClearedIncidents
         : ['DEMO-INC-V1-001'];
+    const finalRevisions = isMultiResolve
+      ? pendingIncidentRevisions
+      : {
+          ...pendingIncidentRevisions,
+          'DEMO-INC-V1-001': 3,
+        };
+    const finalLastRevision = isMultiResolve ? 2 : 3;
+    const finalClearedEvidences: ClearedEvidenceEntry[] =
+      isMultiResolve && pendingClearedEvidences.length > 0
+        ? pendingClearedEvidences
+        : [
+            {
+              incidentId: 'DEMO-INC-V1-001',
+              revision: 3,
+              noticeId: clearanceNotice.noticeId,
+              sourceId: 'operator-reviewed',
+              title: clearanceNotice.title,
+              citation,
+            },
+          ];
+    const finalNoticeIds = [
+      ...new Set([
+        ...finalClearedEvidences.map((e) => e.noticeId),
+        clearanceNotice.noticeId,
+      ]),
+    ];
+    const combinedEvidenceText =
+      finalClearedEvidences.length > 1
+        ? finalClearedEvidences
+            .map((e) => `${e.incidentId} (rev ${e.revision}): ${e.citation}`)
+            .join(' | ')
+        : citation;
 
     const meta: WorkbenchMetaRow = {
       intent_id: WORKBENCH_INTENT_ID,
       source_label: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
-      evidence_text: citation,
+      evidence_text: combinedEvidenceText,
       expected_sauce_out: expectedSauceOut,
       estimated_fee_hbar: estimatedFeeHbar,
       quote_quoted_at_ms: quote.quotedAtMs,
       max_quote_age_ms: WORKBENCH_MAX_QUOTE_AGE_MS,
       active_incident_ids_json: JSON.stringify([]),
       cleared_incident_ids_json: JSON.stringify(finalCleared),
+      cleared_evidences_json: JSON.stringify(finalClearedEvidences),
     };
-    saveWorkbenchMeta(dbPath, meta);
+
+    const tx = commitGuardedTransition(dbPath, {
+      expectedCreatedAtMs,
+      expectedStateVersion,
+      state: 'CREATED',
+      activeIncidentId: null,
+      lastRevision: finalLastRevision,
+      incidentRevisions: finalRevisions,
+      advisoryCleared: true,
+      clearanceEvidence: {
+        clearedIncidentIds: finalCleared,
+        noticeIds: finalNoticeIds,
+        revisions: finalRevisions,
+        clearedAtMs: postAsyncNowMs,
+      },
+      clearanceExpiresAtMs,
+      reasons: ['EXPLICIT_MATCHING_CLEARANCE', 'READY_FOR_REVIEW'],
+      stepLabel: 'OPERATOR_REPLAY_READY_FOR_REVIEW',
+      provenanceLabel: 'OPERATOR_REVIEWED_ADAPTED_REPLAY',
+      nowMs: postAsyncNowMs,
+      meta,
+    });
+    if (!tx.committed) {
+      return buildSupersededView();
+    }
 
     return toView(
-      updated,
+      store.getIntent(WORKBENCH_INTENT_ID),
       store.getTimeline(WORKBENCH_INTENT_ID),
-      meta,
+      loadWorkbenchMeta(dbPath, WORKBENCH_INTENT_ID),
       undefined,
       postAsyncNowMs
     );

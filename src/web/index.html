@@ -518,9 +518,13 @@
           ? view.activeIncidentIds.join(', ')
           : 'None';
       byId('intent-cleared-incidents').textContent =
-        view.clearedIncidentIds && view.clearedIncidentIds.length
-          ? view.clearedIncidentIds.join(', ')
-          : 'None';
+        view.clearedEvidences && view.clearedEvidences.length
+          ? view.clearedEvidences
+              .map((e) => e.incidentId + ' (rev ' + e.revision + ', ' + e.noticeId + ')')
+              .join('; ')
+          : view.clearedIncidentIds && view.clearedIncidentIds.length
+            ? view.clearedIncidentIds.join(', ')
+            : 'None';
       byId('intent-source').textContent = view.source || '—';
       byId('intent-scope').textContent = view.scope || '—';
       byId('intent-evidence').textContent = view.evidence || '—';
@@ -530,7 +534,12 @@
         : '—';
       byId('intent-txhash').textContent = 'none (read-only)';
 
-      if (view.duplicateIgnored) {
+      if (view.superseded) {
+        byId('intent-note').textContent =
+          'Superseded in-flight update ignored — newer advisory state preserved (' +
+          (view.staleReason || 'ADVISORY_STATE_SUPERSEDED') +
+          ').';
+      } else if (view.duplicateIgnored) {
         byId('intent-note').textContent = 'Duplicate operator replay ignored — already READY_FOR_REVIEW (0 new transitions).';
       } else if (view.stalePreflight) {
         byId('intent-note').textContent =

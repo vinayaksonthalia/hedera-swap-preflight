@@ -92,8 +92,12 @@ describe('Workbench Persistent Pending Purchase (read-only, offline)', () => {
 
   afterEach(async () => {
     if (server) {
-      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      const s = server;
       server = null;
+      await new Promise<void>((resolve) => {
+        s.close(() => resolve());
+        s.closeAllConnections?.();
+      });
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -103,13 +107,14 @@ describe('Workbench Persistent Pending Purchase (read-only, offline)', () => {
     overrides?: {
       modelTransport?: ModelTransport;
       quoteFetcher?: () => Promise<QuoteResult>;
+      simulator?: () => Promise<SimulationResult>;
     }
   ): Promise<string> {
     server = createWorkbenchServer({
       workbenchDbPath: dbPath,
       modelTransport: overrides?.modelTransport ?? MOCK_TRANSPORT,
       quoteFetcher: overrides?.quoteFetcher ?? (async () => MOCK_QUOTE),
-      simulator: async () => MOCK_SIMULATION,
+      simulator: overrides?.simulator ?? (async () => MOCK_SIMULATION),
       statusFetcher: async () => MOCK_STATUS,
       nowFn,
     });
@@ -447,5 +452,210 @@ describe('Workbench Persistent Pending Purchase (read-only, offline)', () => {
     assert.deepEqual(heldAgain.activeIncidentIds, ['DEMO-INC-V1-003']);
     assert.equal(heldAgain.advisoryCleared, false);
     assert.equal(heldAgain.txHash, null);
+  });
+
+  it('blocks in-flight resolve_incident_2 from overwriting a newer DEMO-INC-V1-003 hold', async () => {
+    let simEntered!: () => void;
+    const simEnteredPromise = new Promise<void>((r) => {
+      simEntered = r;
+    });
+    let resolveSim!: (val: SimulationResult) => void;
+    const simGate = new Promise<SimulationResult>((r) => {
+      resolveSim = r;
+    });
+
+    const baseUrl = await startServer(() => BASE_NOW_MS, {
+      simulator: async () => {
+        simEntered();
+        return simGate;
+      },
+    });
+
+    await fetch(`${baseUrl}/api/workbench-intent/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scenario: 'two_incidents' }),
+    });
+    await fetch(`${baseUrl}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'resolve_incident_1' }),
+    });
+
+    const inFlightPromise = fetch(`${baseUrl}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'resolve_incident_2' }),
+    });
+
+    await simEnteredPromise;
+
+    // Superseding newer hold arrives while resolve_incident_2 is mid-simulation
+    const holdRes = await fetch(`${baseUrl}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'new_hold' }),
+    });
+    const holdView = (await holdRes.json()) as WorkbenchIntentView;
+
+    resolveSim(MOCK_SIMULATION);
+    const supersededRes = await inFlightPromise;
+    const supersededView = (await supersededRes.json()) as WorkbenchIntentView;
+
+    assert.equal(holdView.status, 'HELD');
+    assert.deepEqual(holdView.activeIncidentIds, [
+      'DEMO-INC-V1-002',
+      'DEMO-INC-V1-003',
+    ]);
+    assert.equal(supersededView.superseded, true);
+    assert.equal(supersededView.staleReason, 'ADVISORY_STATE_SUPERSEDED');
+    assert.equal(supersededView.status, 'HELD');
+    assert.deepEqual(supersededView.activeIncidentIds, [
+      'DEMO-INC-V1-002',
+      'DEMO-INC-V1-003',
+    ]);
+
+    const reloadRes = await fetch(`${baseUrl}/api/workbench-intent`);
+    const reloaded = (await reloadRes.json()) as WorkbenchIntentView;
+    assert.equal(reloaded.status, 'HELD');
+    assert.deepEqual(reloaded.activeIncidentIds, [
+      'DEMO-INC-V1-002',
+      'DEMO-INC-V1-003',
+    ]);
+    assert.equal(
+      reloaded.timeline.some(
+        (t) => t.stepLabel === 'OPERATOR_REPLAY_READY_FOR_REVIEW'
+      ),
+      false
+    );
+  });
+
+  it('prevents a late failing request from overwriting a superseding READY_FOR_REVIEW state', async () => {
+    let callCount = 0;
+    let simEntered!: () => void;
+    const simEnteredPromise = new Promise<void>((r) => {
+      simEntered = r;
+    });
+    let rejectSim!: (err: Error) => void;
+    const simGate = new Promise<SimulationResult>((_resolve, reject) => {
+      rejectSim = reject;
+    });
+
+    const baseUrl = await startServer(() => BASE_NOW_MS, {
+      simulator: async () => {
+        callCount += 1;
+        if (callCount === 1) {
+          simEntered();
+          return simGate;
+        }
+        return MOCK_SIMULATION;
+      },
+    });
+
+    await fetch(`${baseUrl}/api/workbench-intent/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scenario: 'two_incidents' }),
+    });
+    await fetch(`${baseUrl}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'resolve_incident_1' }),
+    });
+
+    const lateFailPromise = fetch(`${baseUrl}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'resolve_incident_2' }),
+    });
+
+    await simEnteredPromise;
+
+    // Superseding resolve_incident_2 succeeds before the paused request fails
+    const supersedingRes = await fetch(
+      `${baseUrl}/api/workbench-intent/evaluate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'resolve_incident_2' }),
+      }
+    );
+    const readyView = (await supersedingRes.json()) as WorkbenchIntentView;
+
+    // Now the older in-flight request fails
+    rejectSim(new Error('late simulated rpc timeout'));
+    const lateFailRes = await lateFailPromise;
+    const lateFailView = (await lateFailRes.json()) as WorkbenchIntentView;
+
+    assert.equal(readyView.status, 'READY_FOR_REVIEW');
+    const timelineLenBefore = readyView.timeline.length;
+    const stateVersionBefore = readyView.stateVersion;
+
+    assert.equal(lateFailView.superseded, true);
+    assert.equal(lateFailView.staleReason, 'ADVISORY_STATE_SUPERSEDED');
+
+    const reloadRes = await fetch(`${baseUrl}/api/workbench-intent`);
+    const reloaded = (await reloadRes.json()) as WorkbenchIntentView;
+    assert.equal(reloaded.status, 'READY_FOR_REVIEW');
+    assert.equal(reloaded.stateVersion, stateVersionBefore);
+    assert.equal(reloaded.timeline.length, timelineLenBefore);
+  });
+
+  it('persists dual-clearance evidence for both incidents across GET /api/workbench-intent reload and ignores duplicate resolve', async () => {
+    const baseUrl = await startServer(() => BASE_NOW_MS);
+
+    await fetch(`${baseUrl}/api/workbench-intent/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scenario: 'two_incidents' }),
+    });
+    await fetch(`${baseUrl}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'resolve_incident_1' }),
+    });
+    const res2 = await fetch(`${baseUrl}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'resolve_incident_2' }),
+    });
+    const readyView = (await res2.json()) as WorkbenchIntentView;
+    assert.equal(readyView.status, 'READY_FOR_REVIEW');
+
+    // Duplicate resolve_incident_1 must not revert READY_FOR_REVIEW
+    const dupRes = await fetch(`${baseUrl}/api/workbench-intent/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'resolve_incident_1' }),
+    });
+    const dupView = (await dupRes.json()) as WorkbenchIntentView;
+    assert.equal(dupView.status, 'READY_FOR_REVIEW');
+    assert.equal(dupView.duplicateIgnored, true);
+
+    const reloadRes = await fetch(`${baseUrl}/api/workbench-intent`);
+    const reloaded = (await reloadRes.json()) as WorkbenchIntentView;
+    assert.equal(reloaded.status, 'READY_FOR_REVIEW');
+    assert.equal(reloaded.clearedEvidences.length, 2);
+    assert.deepEqual(
+      reloaded.clearedEvidences.map((e) => ({
+        incidentId: e.incidentId,
+        revision: e.revision,
+        noticeId: e.noticeId,
+      })),
+      [
+        {
+          incidentId: 'DEMO-INC-V1-001',
+          revision: 2,
+          noticeId: 'WORKBENCH-REPLAY-CLEARANCE-001',
+        },
+        {
+          incidentId: 'DEMO-INC-V1-002',
+          revision: 2,
+          noticeId: 'WORKBENCH-REPLAY-CLEARANCE-002',
+        },
+      ]
+    );
+    assert.match(reloaded.evidence ?? '', /DEMO-INC-V1-001/);
+    assert.match(reloaded.evidence ?? '', /DEMO-INC-V1-002/);
   });
 });

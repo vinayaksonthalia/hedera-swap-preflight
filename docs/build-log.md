@@ -547,3 +547,23 @@
   - Displays `Open incidents` and `Cleared incidents`, plus buttons `Start two-incident demo`, `Resolve incident 1 (V1 router)`, `Resolve incident 2 (Testnet relay)`, and Diagnostics `Trigger newer hold (DEMO-INC-V1-003)`.
   - Updated `docs/demo-script.md` with the two-incident workbench flow (`DEMO_ADAPTED_REPLAY` / `OPERATOR_REVIEWED_ADAPTED_REPLAY` clearly separated from recorded Testnet settlement `0xb882b4ed...`).
 - **Checks**: `npm run build` (`0`), `npm run typecheck` (`0`), `npm test` (**119/119 passed across 22 suites**, including `5/5` in `test/workbench-intent.test.ts`).
+
+---
+
+## 2026-12-06 — Atomic `state_version` Binding & Dual-Clearance Evidence Persistence
+
+### Changes (`src/web/workbenchIntent.ts`, `src/web/index.html`, `test/workbench-intent.test.ts`)
+1. **Atomic `BEGIN IMMEDIATE` State Binding (`state_version`)**:
+   - Added `state_version INTEGER NOT NULL DEFAULT 1` (incremented on every transition) to `workbench_intent_meta` and captured `expectedCreatedAtMs` + `expectedStateVersion` before async Groq/quote/simulation calls.
+   - Deferred pre-ready meta writes until after async calls complete, and routed BOTH success and late-failure outcomes through `commitGuardedTransition` inside `BEGIN IMMEDIATE` (checking `created_at_ms === expectedCreatedAtMs && state_version === expectedStateVersion` and `nowMs` against `expiryMs`, `clearanceExpiresAtMs`, and `maxQuoteAgeMs`).
+   - If `stateVersion` or `createdAtMs` changed mid-flight (e.g., a newer `new_hold` or superseding `READY_FOR_REVIEW` landed), aborts the write with `superseded: true` (`ADVISORY_STATE_SUPERSEDED` / `STALE_PURCHASE_SUPERSEDED`) and zero state/timeline mutation.
+2. **Dual-Clearance Evidence Persistence (`cleared_evidences_json`)**:
+   - Persisted `cleared_evidences_json` (`ClearedEvidenceEntry[]` with `incidentId`, `revision`, `noticeId`, `sourceId`, `title`, `citation`) in `workbench_intent_meta` so both `DEMO-INC-V1-001` (rev `2`) and `DEMO-INC-V1-002` (rev `2`) survive `GET /api/workbench-intent` reload and display in `src/web/index.html`; duplicate `resolve_incident_*` preserves valid `READY_FOR_REVIEW`.
+
+### Regression Tests & Checks (`test/workbench-intent.test.ts` — 8/8 Passing)
+- `blocks in-flight resolve_incident_2 from overwriting a newer DEMO-INC-V1-003 hold` — **PASS**
+- `prevents a late failing request from overwriting a superseding READY_FOR_REVIEW state` — **PASS**
+- `persists dual-clearance evidence for both incidents across GET /api/workbench-intent reload and ignores duplicate resolve` — **PASS**
+- `npm run build` (`tsc`): Exited `0`.
+- `npm run typecheck` (`tsc --noEmit`): Exited `0`.
+- `npm test` (offline): **122/122 passed** across **22 suites** (0 failed, 0 skipped).
