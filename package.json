@@ -18,7 +18,8 @@
     "hcs-audit": "NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem tsx src/cli/publishHcs.ts",
     "intent-demo": "tsx src/cli/intentDemo.ts",
     "observe-status": "NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem tsx src/cli/observeStatus.ts",
-    "intent-op": "NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem tsx src/cli/intentOperator.ts"
+    "intent-op": "NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem tsx src/cli/intentOperator.ts",
+    "supervised-settlement": "NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem tsx src/cli/supervisedSettlement.ts"
   },
   "dependencies": {
     "@hashgraph/sdk": "^2.81.0",

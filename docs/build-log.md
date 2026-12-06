@@ -577,3 +577,32 @@
 - **`src/web/server.ts` & `src/web/index.html`**: Exposed `hashscanTopicUrl` (`https://hashscan.io/testnet/topic/0.0.11752691`) in `VERIFIED_GATE4_EXECUTION_RECORD`, wired `GET /api/verify-recorded-receipt`, and added **"Verify on Testnet"** (`#verify-receipt-btn`), `#hashscan-topic`, separate result rows (`#verify-swap-row`, `#verify-hcs-hold-row`, `#verify-hcs-execute-row`), and `#verify-disclaimer` inside `#recorded-receipt` (keeping `#receipt-content` visible on errors).
 - **Tests (`test/receipt-verifier.test.ts`, 4/4 passing)**: `MATCH` (including child `token_transfers`, HCS seq 1/2, `publishedAfterSwap: true`), `MISMATCH`, `UNAVAILABLE` (HTTP 503 + timeout), and `GET /api/verify-recorded-receipt` + `hashscanTopicUrl`.
 - **Checks**: `npm run build` (`0`), `npm run typecheck` (`0`), `npm test` (**126/126 passed across 23 suites**).
+
+---
+
+## 2026-12-06 — Mock-Only Supervised Settlement Orchestrator (`HOLD` -> Swap -> `SETTLED`)
+
+### Changes (`src/testnet/supervisedSettlement.ts`, `src/cli/supervisedSettlement.ts`, `test/supervised-settlement.test.ts`)
+- **`src/testnet/supervisedSettlement.ts` (`SupervisedSettlementOrchestrator`)**:
+  - Uses `node:sqlite` (`DatabaseSync`, WAL + `BEGIN IMMEDIATE`) with `supervised_approvals`, `supervised_audit_events`, and `supervised_swaps`.
+  - Enforces `HOLD` -> `grantSingleUseApproval` -> `executeSupervisedSwap` (atomic `BEGIN IMMEDIATE` approval consumption, pre-sign rechecks, `WITHHELD_NEWER_HOLD` on `DEMO-INC-V1-003` before broadcast, original `txHash` reconciliation) -> `prepareAndPublishSettled` (`recipient === 0.0.11745810`, `creditedSauceUnits >= minOutUnits`, `holdTs < swapTs < settledTs`; returns `uiStatus: "Swap confirmed · audit pending"` on uncertain `SETTLED` write, with `recoverAuditOnly` recovering only `SETTLED` and `0` swap calls).
+- **`src/cli/supervisedSettlement.ts` (`npm run supervised-settlement -- --preview`)**:
+  - `mode: "MOCK_PREVIEW"`, `liveNetworkWrites: 0`, `signingCalls: 0`, `broadcastCalls: 0`:
+    - `intentId`: `"intent-workbench-v1-hbar-sauce-01"`, `pinnedTopicId`: `"0.0.11752691"`, `payerAccountId`: `"0.0.11745810"`
+    - `expectedWriteCount`: `3` (`1 HOLD HCS + 1 0.1 HBAR -> SAUCE swap + 1 SETTLED HCS`)
+    - `feeCeiling`: `swapHbar: "2.5"`, `hcsTwoMessagesHbar: "0.1"`, `totalTestnetHbar: "2.6"`
+    - Proposed `HOLD` payload: `383` bytes (`sha256: 1339142389363cb87796f8c95420013269201f355bf9e7b334f283e71bd89ffc`)
+    - Proposed `SETTLED` payload: `412` bytes (`sha256: dffd8ab628e23674842dd8fc25fca3bfaec7973e0ab14c8cc2eda6b04be90874`)
+    - 7 fail-closed abort conditions (superseded/reused approval `APPROVAL_SUPERSEDED`, newer hold before broadcast `WITHHELD_NEWER_HOLD`, uncertain `HOLD` `RECONCILIATION_REQUIRED`, uncertain swap `BROADCAST_ATTEMPTED`, wrong recipient / `< minOut` SAUCE credit, stale quote / expired clearance, fee ceiling exceeded).
+
+### Tests & Checks (`test/supervised-settlement.test.ts` — 7/7 Passing)
+1. `happy path: HOLD -> approval consumed -> swap CONFIRMED -> SETTLED with holdTs < swapTs < settledTs` — **PASS**
+2. `rejects superseded approval (APPROVAL_SUPERSEDED) with 0 sign/broadcast calls` — **PASS**
+3. `withholds signed swap if newer hold (DEMO-INC-V1-003) appears before broadcast (WITHHELD_NEWER_HOLD, 0 broadcast)` — **PASS**
+4. `uncertain HOLD recovery: missing Mirror Node blocks swap & republish; reconciled HOLD unblocks swap` — **PASS**
+5. `uncertain swap recovery: BROADCAST_ATTEMPTED reconciles original txHash with no replacement` — **PASS**
+6. `blocks SETTLED when recipient mismatches or credited SAUCE < minOut` — **PASS**
+7. `audit-only recovery: returns "Swap confirmed · audit pending" and recovers only SETTLED with 0 swap calls` — **PASS**
+- `npm run build` (`tsc`): Exited `0`.
+- `npm run typecheck` (`tsc --noEmit`): Exited `0`.
+- `npm test` (offline): **133/133 passed** across **24 suites** (0 failed, 0 skipped).
