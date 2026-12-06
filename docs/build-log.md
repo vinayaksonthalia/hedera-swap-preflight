@@ -385,3 +385,25 @@
 - `npm run build` (`tsc`): Exited `0`.
 - `npm run typecheck` (`tsc --noEmit`): Exited `0`.
 - `npm test` (offline): **83/83 passed** across **17 suites** (0 failed, 0 skipped).
+
+---
+
+## 2026-12-06 — Operator-Assisted Intent Resume CLI (`npm run intent-op`, `OPERATOR_REVIEWED`)
+
+### Changed / Created Files
+- `src/testnet/intentStore.ts`: Added `OperatorClearanceRecord` (`label: 'OPERATOR_REVIEWED'`), `operator_clearance_json` column, `IntentStore.recordOperatorClearance(...)`, and `IntentLifecycleRunner.reevaluateWithOperatorClearance(...)` (enforcing `MISSING_ROUTE_SPECIFIC_CLEARANCE`, `OPERATOR_CLEARANCE_EXPIRED`, and `ALREADY_CONFIRMED`).
+- `src/cli/intentOperator.ts` & `package.json` (`"intent-op"`): Persistent `.intent-operator.sqlite` CLI (`hold-init`, `inspect`, `fetch-network`, `record-clearance`, `reevaluate`), treating missing `--operator` as `USER_PROVIDED_UNTRUSTED` (cannot grant trust) and `--operator` as `OPERATOR_REVIEWED`.
+- `test/intent-operator.test.ts`: 2/2 offline tests (`hold-init -> inspect -> fetch-network -> untrusted paste -> record-clearance --operator -> reevaluate -> duplicate reevaluate`, plus `OPERATOR_CLEARANCE_EXPIRED`).
+
+### 6-Step Separate-Invocation Transcript (`.intent-operator.sqlite`, `intent-v1-hbar-sauce-01`)
+1. `npm run intent-op -- hold-init` -> `status: "HELD"`, `activeIncidentId: "DEMO-INC-V1-001"`, `signingCalls: 0`, `broadcastCalls: 0`
+2. `npm run intent-op -- inspect` -> `state: "HELD"`, `lastRevision: 2`, `timeline` (2 entries), `signingCalls: 0`
+3. `npm run intent-op -- fetch-network` -> `fetchOk: true`, `sourceProvenance: "OFFICIAL_HEDERA_STATUS_NETWORK_ONLY"`, `routeSpecificClearancePresent: false`, `status: "HELD"`, `policyReasons: ["OUT_OF_SCOPE_NOTICE", "PERSISTED_HOLD_NOT_CLEARED_BY_NEWER_TRUSTED_REVISION"]`, `signingCalls: 0`, `broadcastCalls: 0`
+4. `npm run intent-op -- record-clearance --operator vinayak --source "https://t.me/SaucerStatus/33" --text "SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed." --incident-id DEMO-INC-V1-001 --revision 3 --ttl-ms 300000` -> `provenanceLabel: "OPERATOR_REVIEWED"`, `state: "HELD"`, `signingCalls: 0`, `broadcastCalls: 0`
+5. `npm run intent-op -- reevaluate` -> `status: "CONFIRMED"`, `settlementMode: "MOCK_SETTLEMENT"`, `txHash: "0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"`, `nonce: 1`, `signingCalls: 1`, `broadcastCalls: 1`
+6. `npm run intent-op -- reevaluate` -> `status: "ALREADY_CONFIRMED"`, `policyReasons: ["ALREADY_CONFIRMED", "DUPLICATE_REPLAY_IGNORED"]`, `signingCalls: 0`, `broadcastCalls: 0`
+
+### Checks
+- `npm run build` (`tsc`): Exited `0`.
+- `npm run typecheck` (`tsc --noEmit`): Exited `0`.
+- `npm test` (offline): **85/85 passed** across **18 suites** (0 failed, 0 skipped).

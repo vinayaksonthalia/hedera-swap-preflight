@@ -31,6 +31,17 @@ export interface ClearanceEvidence {
   clearedAtMs: number;
 }
 
+export interface OperatorClearanceRecord {
+  label: 'OPERATOR_REVIEWED';
+  operator: string;
+  source: string;
+  text: string;
+  incidentId: string;
+  revision: number;
+  recordedAtIso: string;
+  expiresAtMs: number;
+}
+
 export interface IntentRecord {
   intentId: string;
   route: RouteIdentity;
@@ -46,6 +57,7 @@ export interface IntentRecord {
   advisoryCleared: boolean;
   clearanceEvidence: ClearanceEvidence | null;
   clearanceExpiresAtMs: number | null;
+  operatorClearance: OperatorClearanceRecord | null;
   policyReasons: string[];
   txHash: string | null;
   nonce: number | null;
@@ -81,6 +93,7 @@ interface RawIntentRow {
   advisory_cleared: number;
   clearance_evidence_json: string | null;
   clearance_expires_at_ms: number | null;
+  operator_clearance_json: string | null;
   policy_reasons_json: string;
   tx_hash: string | null;
   nonce: number | null;
@@ -121,6 +134,9 @@ function mapIntentRow(row: RawIntentRow): IntentRecord {
       ? (JSON.parse(row.clearance_evidence_json) as ClearanceEvidence)
       : null,
     clearanceExpiresAtMs: row.clearance_expires_at_ms ?? null,
+    operatorClearance: row.operator_clearance_json
+      ? (JSON.parse(row.operator_clearance_json) as OperatorClearanceRecord)
+      : null,
     policyReasons: JSON.parse(row.policy_reasons_json) as string[],
     txHash: row.tx_hash,
     nonce: row.nonce,
@@ -185,6 +201,7 @@ export class IntentStore {
         advisory_cleared INTEGER NOT NULL DEFAULT 0,
         clearance_evidence_json TEXT,
         clearance_expires_at_ms INTEGER,
+        operator_clearance_json TEXT,
         policy_reasons_json TEXT NOT NULL,
         tx_hash TEXT,
         nonce INTEGER,
@@ -241,6 +258,11 @@ export class IntentStore {
         'ALTER TABLE intents ADD COLUMN clearance_expires_at_ms INTEGER;'
       );
     }
+    if (!colNames.has('operator_clearance_json')) {
+      this.db.exec(
+        'ALTER TABLE intents ADD COLUMN operator_clearance_json TEXT;'
+      );
+    }
   }
 
   private withImmediateTx<T>(fn: () => T): T {
@@ -288,9 +310,10 @@ export class IntentStore {
             intent_id, route_json, amount_hbar, recipient, fee_limit_hbar, expiry_ms,
             state, execution_state, active_incident_id, last_revision,
             incident_revisions_json, advisory_cleared,
-            clearance_evidence_json, clearance_expires_at_ms, policy_reasons_json,
+            clearance_evidence_json, clearance_expires_at_ms,
+            operator_clearance_json, policy_reasons_json,
             tx_hash, nonce, created_at_ms, updated_at_ms
-          ) VALUES (?, ?, ?, ?, ?, ?, 'CREATED', 'IDLE', NULL, NULL, '{}', 0, NULL, NULL, '[]', NULL, NULL, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, 'CREATED', 'IDLE', NULL, NULL, '{}', 0, NULL, NULL, NULL, '[]', NULL, NULL, ?, ?)`
         )
         .run(
           params.intentId,
@@ -549,6 +572,89 @@ export class IntentStore {
            WHERE intent_id = ? AND execution_state = 'CLAIMED'`
         )
         .run(nowMs, intentId);
+      const updated = this.db
+        .prepare('SELECT * FROM intents WHERE intent_id = ?')
+        .get(intentId) as unknown as RawIntentRow;
+      return mapIntentRow(updated);
+    });
+  }
+
+  recordOperatorClearance(
+    intentId: string,
+    record: OperatorClearanceRecord,
+    nowMs: number = Date.now()
+  ): IntentRecord {
+    if (record.label !== 'OPERATOR_REVIEWED') {
+      throw new Error(
+        `Operator clearance label must be OPERATOR_REVIEWED, got ${String(record.label)}`
+      );
+    }
+    if (!record.operator.trim()) {
+      throw new Error('Operator clearance requires non-empty operator');
+    }
+    if (!record.source.trim()) {
+      throw new Error('Operator clearance requires non-empty source');
+    }
+    if (!record.text.trim()) {
+      throw new Error('Operator clearance requires non-empty text');
+    }
+    if (!record.incidentId.trim()) {
+      throw new Error('Operator clearance requires non-empty incidentId');
+    }
+    if (!Number.isInteger(record.revision) || record.revision < 1) {
+      throw new Error(
+        `Operator clearance revision must be a positive integer, got ${record.revision}`
+      );
+    }
+    if (!Number.isFinite(record.expiresAtMs)) {
+      throw new Error('Operator clearance requires finite expiresAtMs');
+    }
+
+    return this.withImmediateTx(() => {
+      const existing = this.db
+        .prepare('SELECT * FROM intents WHERE intent_id = ?')
+        .get(intentId) as unknown as RawIntentRow | undefined;
+      if (!existing) {
+        throw new Error(`Intent not found: ${intentId}`);
+      }
+
+      const normalized: OperatorClearanceRecord = {
+        label: 'OPERATOR_REVIEWED',
+        operator: record.operator.trim(),
+        source: record.source.trim(),
+        text: record.text.trim(),
+        incidentId: record.incidentId.trim(),
+        revision: record.revision,
+        recordedAtIso: record.recordedAtIso,
+        expiresAtMs: record.expiresAtMs,
+      };
+
+      this.db
+        .prepare(
+          `UPDATE intents
+           SET operator_clearance_json = ?, updated_at_ms = ?
+           WHERE intent_id = ?`
+        )
+        .run(JSON.stringify(normalized), nowMs, intentId);
+
+      this.db
+        .prepare(
+          `INSERT INTO intent_timeline (
+            intent_id, step_label, provenance_label, settlement_mode, state,
+            reasons_json, signing_calls, broadcast_calls, at_ms
+          ) VALUES (?, 'OPERATOR_CLEARANCE_RECORDED', 'OPERATOR_REVIEWED', 'MOCK_SETTLEMENT', ?, ?, 0, 0, ?)`
+        )
+        .run(
+          intentId,
+          existing.state,
+          JSON.stringify([
+            `OPERATOR:${normalized.operator}`,
+            `SOURCE:${normalized.source}`,
+            `INCIDENT:${normalized.incidentId}@rev${normalized.revision}`,
+          ]),
+          nowMs
+        );
+
       const updated = this.db
         .prepare('SELECT * FROM intents WHERE intent_id = ?')
         .get(intentId) as unknown as RawIntentRow;
@@ -1365,5 +1471,133 @@ export class IntentLifecycleRunner {
       broadcastCalls: 0,
       timeline: this.store.getTimeline(intent.intentId),
     };
+  }
+
+  async reevaluateWithOperatorClearance(
+    intentId: string,
+    params: {
+      quote: ProcessAdvisoryUpdateParams['quote'];
+      modelDecision: ProcessAdvisoryUpdateParams['modelDecision'];
+      provenanceLabel?: string;
+      stepLabel?: string;
+      maxQuoteAgeMs?: number;
+      nowMs?: number;
+    }
+  ): Promise<IntentStepResult> {
+    const nowMs = params.nowMs ?? Date.now();
+    const intent = this.store.getIntent(intentId);
+    if (!intent) {
+      throw new Error(`Intent not found: ${intentId}`);
+    }
+
+    if (
+      intent.state === 'CONFIRMED' ||
+      intent.executionState === 'CONFIRMED'
+    ) {
+      return this.processAdvisoryUpdate(intentId, {
+        notices: [],
+        provenanceLabel: params.provenanceLabel ?? 'OPERATOR_REVIEWED',
+        stepLabel: params.stepLabel ?? 'DUPLICATE_REPLAY_IGNORED',
+        quote: params.quote,
+        modelDecision: params.modelDecision,
+        maxQuoteAgeMs: params.maxQuoteAgeMs,
+        nowMs,
+      });
+    }
+
+    const op = intent.operatorClearance;
+    if (op === null) {
+      const updated = this.store.transitionAndAppendTimeline({
+        intentId,
+        state: 'HELD',
+        activeIncidentId: intent.activeIncidentId,
+        lastRevision: intent.lastRevision,
+        reasons: ['MISSING_ROUTE_SPECIFIC_CLEARANCE'],
+        stepLabel: params.stepLabel ?? 'OPERATOR_CLEARANCE_MISSING',
+        provenanceLabel: params.provenanceLabel ?? 'OPERATOR_REVIEWED',
+        settlementMode: 'MOCK_SETTLEMENT',
+        signingCalls: 0,
+        broadcastCalls: 0,
+        nowMs,
+      });
+      return {
+        status: 'HELD',
+        intent: updated,
+        signingCalls: 0,
+        broadcastCalls: 0,
+        timeline: this.store.getTimeline(intentId),
+      };
+    }
+
+    if (nowMs >= op.expiresAtMs) {
+      const updated = this.store.transitionAndAppendTimeline({
+        intentId,
+        state: 'HELD',
+        activeIncidentId: intent.activeIncidentId,
+        lastRevision: intent.lastRevision,
+        advisoryCleared: false,
+        clearanceExpiresAtMs: null,
+        reasons: ['OPERATOR_CLEARANCE_EXPIRED'],
+        stepLabel: params.stepLabel ?? 'OPERATOR_CLEARANCE_EXPIRED',
+        provenanceLabel: params.provenanceLabel ?? 'OPERATOR_REVIEWED',
+        settlementMode: 'MOCK_SETTLEMENT',
+        signingCalls: 0,
+        broadcastCalls: 0,
+        nowMs,
+      });
+      return {
+        status: 'HELD',
+        intent: updated,
+        signingCalls: 0,
+        broadcastCalls: 0,
+        timeline: this.store.getTimeline(intentId),
+      };
+    }
+
+    if (op.label !== 'OPERATOR_REVIEWED' || !op.operator.trim()) {
+      const updated = this.store.transitionAndAppendTimeline({
+        intentId,
+        state: 'HELD',
+        activeIncidentId: intent.activeIncidentId,
+        lastRevision: intent.lastRevision,
+        reasons: ['UNTRUSTED_OPERATOR_CLEARANCE'],
+        stepLabel: params.stepLabel ?? 'OPERATOR_CLEARANCE_UNTRUSTED',
+        provenanceLabel: params.provenanceLabel ?? 'USER_PROVIDED_UNTRUSTED',
+        settlementMode: 'MOCK_SETTLEMENT',
+        signingCalls: 0,
+        broadcastCalls: 0,
+        nowMs,
+      });
+      return {
+        status: 'HELD',
+        intent: updated,
+        signingCalls: 0,
+        broadcastCalls: 0,
+        timeline: this.store.getTimeline(intentId),
+      };
+    }
+
+    const operatorNotice: AdvisoryNotice = {
+      noticeId: `operator-clearance-${op.incidentId}-rev${op.revision}`,
+      incidentId: op.incidentId,
+      revision: op.revision,
+      publishedAtIso: op.recordedAtIso,
+      sourceId: 'operator-reviewed',
+      provenance: 'adapted',
+      title: `Operator-reviewed clearance (${op.source})`,
+      body: op.text,
+    };
+
+    return this.processAdvisoryUpdate(intentId, {
+      notices: [operatorNotice],
+      provenanceLabel: params.provenanceLabel ?? 'OPERATOR_REVIEWED',
+      stepLabel: params.stepLabel ?? 'OPERATOR_CLEARANCE_REEVALUATE',
+      quote: params.quote,
+      modelDecision: params.modelDecision,
+      trustedSources: ['operator-reviewed', ...this.trustedSources],
+      maxQuoteAgeMs: params.maxQuoteAgeMs,
+      clearanceTtlMs: Math.max(1, op.expiresAtMs - nowMs),
+      nowMs,
+    });
   }
 }
