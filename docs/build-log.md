@@ -349,3 +349,39 @@
   2. `STEP_2_PARTIAL_V2_CLEARANCE_HOLD` (`HELD`, `["PARTIAL_CLEARANCE_HOLD", "MODEL_HOLD"]`, `signingCalls: 0`, `broadcastCalls: 0`)
   3. *(Process restart — new `IntentStore` + `IntentLifecycleRunner` on `.intent-lifecycle.sqlite`, reloaded `HELD`)* -> `STEP_3_RESTART_MATCHING_V1_EXECUTE` (`CONFIRMED`, `["EXPLICIT_MATCHING_CLEARANCE", "MOCK_SETTLEMENT_CONFIRMED"]`, `signingCalls: 1`, `broadcastCalls: 1`)
   4. `STEP_4_DUPLICATE_REPLAY_IGNORED` (`CONFIRMED` / `ALREADY_CONFIRMED`, `["ALREADY_CONFIRMED", "DUPLICATE_REPLAY_IGNORED"]`, `signingCalls: 0`, `broadcastCalls: 0`)
+
+---
+
+## 2026-12-06 — `IntentStore` Hardening, Clearance TTL & Official `status.hedera.com` Observe-Only CLI
+
+### `IntentStore` Hardening & Clearance Freshness (`src/testnet/intentStore.ts`)
+1. **Persisted Hold & Atomic Claim (`76/76`)**:
+   - Empty updates (`notices: []`) on a `HELD` intent preserve `state: 'HELD'` and `activeIncidentId` (`PERSISTED_HOLD_EMPTY_UPDATE`).
+   - Added `execution_state` (`IDLE | CLAIMED | SIGNED_NOT_SENT | BROADCAST_ATTEMPTED | BROADCAST_PENDING | CONFIRMED | FAILED`) and `BEGIN IMMEDIATE` `tryClaimExecution(intentId)` so simultaneous `Promise.all` callers cannot double-sign (`IN_FLIGHT_BLOCKED`), and `BROADCAST_PENDING` reconciles by persisted `txHash` on restart.
+2. **Per-Incident Revisions & Separated Clearance (`78/78`)**:
+   - Added `incident_revisions_json` (`Record<string, number>`) so unrelated incidents (e.g. rev `99`) do not advance `incidentRevisions[activeIncidentId]`.
+   - Added `advisory_cleared` so a verified matching clearance resolves `activeIncidentId = null` before quote/fee/expiry checks, allowing a later fresh quote to execute once.
+3. **Clearance Freshness Deadline (`clearance_evidence_json`, `clearance_expires_at_ms`, `clearanceTtlMs`)**:
+   - Persisted `clearance_evidence_json` and `clearance_expires_at_ms` (default `clearanceTtlMs: 300_000` ms) on `intents`.
+   - If `nowMs >= clearanceExpiresAtMs` and no fresh trusted clearance is supplied, transitions back to `HELD` with `CLEARANCE_EXPIRED` (`advisoryCleared = false`, `0` sign/broadcast calls).
+
+### Official `status.hedera.com` Probe (`researcher`)
+- **Summary (`https://status.hedera.com/api/v2/summary.json`, `updated_at: 2026-12-06T04:19:13.768Z`)**:
+  - Overall `indicator: "minor"`, `description: "Minor Service Outage"` (`active_incidents_count: 0`, driven by Mainnet `Individual Nodes` `partial_outage` on Nodes 11/25/36).
+  - `Hedera Testnet (v0.79.3) | Network Uptime`, `Individual Nodes`, and `Hedera Mirror Node Testnet (v0.168.0)`: all `operational`.
+- **Recent Incidents (`https://status.hedera.com/api/v2/incidents.json`)**: `6558j95l840y` (Mainnet upgrade, `resolved`), `5pw2p9yvbsg0` (Testnet smart contracts `v0.64.2`, `resolved`), `tnhj76644m6s` (Mainnet mirror node behind, `resolved`), `fkqhgx7wkmzp` (Staking rewards export `v0.58`, `resolved`), `11zcgppl1nh1` (Previewnet address books, `resolved`).
+- **Route-Specificity Finding**: `status.hedera.com` publishes **only Hedera network-level status** and does **not** publish SaucerSwap V1 Testnet (`0.0.19264`) route-specific clearances.
+
+### Observe-Only Adapter & CLI (`src/adapters/hederaStatus.ts`, `src/cli/observeStatus.ts`)
+- Added `hederaStatus.ts` (labeled `OFFICIAL_HEDERA_STATUS_NETWORK_ONLY`, `routeSpecificClearancePresent: false`, `missingEvidence: "SaucerSwap V1 Testnet (0.0.19264) route-specific clearance is not published by status.hedera.com"`, fail-closed `{ ok: false, error, notices: [] }` on outage/non-200/malformed JSON).
+- Added `src/cli/observeStatus.ts` (`"observe-status"` script in `package.json`, separate `.observe-status.sqlite` DB).
+- **Live `npm run observe-status` Transcript**:
+  - Exited `0`, `fetchOk: true`, `sourceProvenance: "OFFICIAL_HEDERA_STATUS_NETWORK_ONLY"`, `affectedScope: "network-wide"`, `routeSpecificScope: "missing"`, `routeSpecificClearancePresent: false`
+  - `decision: { status: "HELD", intentState: "HELD", activeIncidentId: "DEMO-INC-V1-001", policyReasons: ["OUT_OF_SCOPE_NOTICE", "PERSISTED_HOLD_NOT_CLEARED_BY_NEWER_TRUSTED_REVISION"], signingCalls: 0, broadcastCalls: 0 }`
+
+### Tests & Verification
+- `test/intent-lifecycle.test.ts`: **10/10 passed** (including `fresh quote with current saved clearance (nowMs < clearanceExpiresAtMs) proceeds with mocks` and `fresh quote with expired clearance (nowMs >= clearanceExpiresAtMs) and no new evidence holds with CLEARANCE_EXPIRED and 0 sign/broadcast calls`).
+- `test/observe-status.test.ts`: **3/3 passed** (HTTP 503/fetch error outage, `incidents: []` empty response, and resolved network-wide incident against active `HELD` intent all stay `HELD` with `0` sign/broadcast calls).
+- `npm run build` (`tsc`): Exited `0`.
+- `npm run typecheck` (`tsc --noEmit`): Exited `0`.
+- `npm test` (offline): **83/83 passed** across **17 suites** (0 failed, 0 skipped).

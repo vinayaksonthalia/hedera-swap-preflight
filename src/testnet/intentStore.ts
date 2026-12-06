@@ -24,6 +24,13 @@ export type IntentExecutionState =
   | 'CONFIRMED'
   | 'FAILED';
 
+export interface ClearanceEvidence {
+  clearedIncidentIds: string[];
+  noticeIds: string[];
+  revisions: Record<string, number>;
+  clearedAtMs: number;
+}
+
 export interface IntentRecord {
   intentId: string;
   route: RouteIdentity;
@@ -37,6 +44,8 @@ export interface IntentRecord {
   lastRevision: number | null;
   incidentRevisions: Record<string, number>;
   advisoryCleared: boolean;
+  clearanceEvidence: ClearanceEvidence | null;
+  clearanceExpiresAtMs: number | null;
   policyReasons: string[];
   txHash: string | null;
   nonce: number | null;
@@ -70,6 +79,8 @@ interface RawIntentRow {
   last_revision: number | null;
   incident_revisions_json: string;
   advisory_cleared: number;
+  clearance_evidence_json: string | null;
+  clearance_expires_at_ms: number | null;
   policy_reasons_json: string;
   tx_hash: string | null;
   nonce: number | null;
@@ -106,6 +117,10 @@ function mapIntentRow(row: RawIntentRow): IntentRecord {
       row.incident_revisions_json || '{}'
     ) as Record<string, number>,
     advisoryCleared: row.advisory_cleared === 1,
+    clearanceEvidence: row.clearance_evidence_json
+      ? (JSON.parse(row.clearance_evidence_json) as ClearanceEvidence)
+      : null,
+    clearanceExpiresAtMs: row.clearance_expires_at_ms ?? null,
     policyReasons: JSON.parse(row.policy_reasons_json) as string[],
     txHash: row.tx_hash,
     nonce: row.nonce,
@@ -168,6 +183,8 @@ export class IntentStore {
         last_revision INTEGER,
         incident_revisions_json TEXT NOT NULL DEFAULT '{}',
         advisory_cleared INTEGER NOT NULL DEFAULT 0,
+        clearance_evidence_json TEXT,
+        clearance_expires_at_ms INTEGER,
         policy_reasons_json TEXT NOT NULL,
         tx_hash TEXT,
         nonce INTEGER,
@@ -212,6 +229,16 @@ export class IntentStore {
     if (!colNames.has('advisory_cleared')) {
       this.db.exec(
         'ALTER TABLE intents ADD COLUMN advisory_cleared INTEGER NOT NULL DEFAULT 0;'
+      );
+    }
+    if (!colNames.has('clearance_evidence_json')) {
+      this.db.exec(
+        'ALTER TABLE intents ADD COLUMN clearance_evidence_json TEXT;'
+      );
+    }
+    if (!colNames.has('clearance_expires_at_ms')) {
+      this.db.exec(
+        'ALTER TABLE intents ADD COLUMN clearance_expires_at_ms INTEGER;'
       );
     }
   }
@@ -260,9 +287,10 @@ export class IntentStore {
           `INSERT INTO intents (
             intent_id, route_json, amount_hbar, recipient, fee_limit_hbar, expiry_ms,
             state, execution_state, active_incident_id, last_revision,
-            incident_revisions_json, advisory_cleared, policy_reasons_json,
+            incident_revisions_json, advisory_cleared,
+            clearance_evidence_json, clearance_expires_at_ms, policy_reasons_json,
             tx_hash, nonce, created_at_ms, updated_at_ms
-          ) VALUES (?, ?, ?, ?, ?, ?, 'CREATED', 'IDLE', NULL, NULL, '{}', 0, '[]', NULL, NULL, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, 'CREATED', 'IDLE', NULL, NULL, '{}', 0, NULL, NULL, '[]', NULL, NULL, ?, ?)`
         )
         .run(
           params.intentId,
@@ -313,6 +341,8 @@ export class IntentStore {
     lastRevision: number | null;
     incidentRevisions?: Record<string, number>;
     advisoryCleared?: boolean;
+    clearanceEvidence?: ClearanceEvidence | null;
+    clearanceExpiresAtMs?: number | null;
     reasons: string[];
     txHash?: string | null;
     nonce?: number | null;
@@ -349,12 +379,23 @@ export class IntentStore {
             ? 1
             : 0
           : existing.advisory_cleared;
+      const nextClearanceEvidence =
+        params.clearanceEvidence !== undefined
+          ? params.clearanceEvidence
+            ? JSON.stringify(params.clearanceEvidence)
+            : null
+          : existing.clearance_evidence_json;
+      const nextClearanceExpiresAtMs =
+        params.clearanceExpiresAtMs !== undefined
+          ? params.clearanceExpiresAtMs
+          : existing.clearance_expires_at_ms;
 
       this.db
         .prepare(
           `UPDATE intents
            SET state = ?, execution_state = ?, active_incident_id = ?, last_revision = ?,
                incident_revisions_json = ?, advisory_cleared = ?,
+               clearance_evidence_json = ?, clearance_expires_at_ms = ?,
                policy_reasons_json = ?, tx_hash = ?, nonce = ?, updated_at_ms = ?
            WHERE intent_id = ?`
         )
@@ -365,6 +406,8 @@ export class IntentStore {
           params.lastRevision,
           nextIncidentRevisions,
           nextAdvisoryCleared,
+          nextClearanceEvidence,
+          nextClearanceExpiresAtMs,
           JSON.stringify(params.reasons),
           nextTxHash,
           nextNonce,
@@ -535,6 +578,7 @@ export interface ProcessAdvisoryUpdateParams {
   trustedSources?: readonly string[];
   staleAfterSeconds?: number;
   maxQuoteAgeMs?: number;
+  clearanceTtlMs?: number;
   nowMs?: number;
 }
 
@@ -570,6 +614,7 @@ export class IntentLifecycleRunner {
   private readonly trustedSources: readonly string[];
   private readonly staleAfterSeconds: number;
   private readonly maxQuoteAgeMs: number;
+  private readonly clearanceTtlMs: number;
 
   constructor(
     private readonly store: IntentStore,
@@ -579,6 +624,7 @@ export class IntentLifecycleRunner {
       trustedSources?: readonly string[];
       staleAfterSeconds?: number;
       maxQuoteAgeMs?: number;
+      clearanceTtlMs?: number;
     }
   ) {
     this.trustedSources = options?.trustedSources ?? [
@@ -586,6 +632,7 @@ export class IntentLifecycleRunner {
     ];
     this.staleAfterSeconds = options?.staleAfterSeconds ?? 3600;
     this.maxQuoteAgeMs = options?.maxQuoteAgeMs ?? 30_000;
+    this.clearanceTtlMs = options?.clearanceTtlMs ?? 300_000;
   }
 
   createIntent(params: {
@@ -701,10 +748,13 @@ export class IntentLifecycleRunner {
     };
     let evalReasonCodes: string[] = [];
 
+    let clearanceEvidence: ClearanceEvidence | null = intent.clearanceEvidence;
+    let clearanceExpiresAtMs: number | null = intent.clearanceExpiresAtMs;
+
     if (params.notices.length === 0) {
       // Empty update on an unresolved held intent keeps HELD & activeIncidentId.
       // Empty update on an already-cleared intent (activeIncidentId === null && advisoryCleared)
-      // proceeds directly to execution-readiness checks (fresh quote, fee, expiry).
+      // checks clearance TTL first, then proceeds to execution-readiness checks.
       if (
         intent.activeIncidentId !== null ||
         (!intent.advisoryCleared && intent.state === 'HELD')
@@ -716,8 +766,40 @@ export class IntentLifecycleRunner {
           lastRevision: intent.lastRevision,
           incidentRevisions: nextIncidentRevisions,
           advisoryCleared: false,
+          clearanceEvidence: null,
+          clearanceExpiresAtMs: null,
           reasons: ['PERSISTED_HOLD_EMPTY_UPDATE'],
           stepLabel: params.stepLabel ?? 'PERSISTED_HOLD_PRESERVED',
+          provenanceLabel: params.provenanceLabel,
+          settlementMode: 'MOCK_SETTLEMENT',
+          signingCalls: 0,
+          broadcastCalls: 0,
+          nowMs,
+        });
+        return {
+          status: 'HELD',
+          intent: updated,
+          signingCalls: 0,
+          broadcastCalls: 0,
+          timeline: this.store.getTimeline(intentId),
+        };
+      }
+      if (
+        intent.advisoryCleared &&
+        intent.clearanceExpiresAtMs !== null &&
+        nowMs >= intent.clearanceExpiresAtMs
+      ) {
+        const updated = this.store.transitionAndAppendTimeline({
+          intentId,
+          state: 'HELD',
+          activeIncidentId: null,
+          lastRevision: intent.lastRevision,
+          incidentRevisions: nextIncidentRevisions,
+          advisoryCleared: false,
+          clearanceEvidence: intent.clearanceEvidence,
+          clearanceExpiresAtMs: null,
+          reasons: ['CLEARANCE_EXPIRED'],
+          stepLabel: params.stepLabel ?? 'CLEARANCE_EXPIRED_HOLD',
           provenanceLabel: params.provenanceLabel,
           settlementMode: 'MOCK_SETTLEMENT',
           signingCalls: 0,
@@ -740,6 +822,8 @@ export class IntentLifecycleRunner {
           lastRevision: intent.lastRevision,
           incidentRevisions: nextIncidentRevisions,
           advisoryCleared: intent.advisoryCleared,
+          clearanceEvidence: intent.clearanceEvidence,
+          clearanceExpiresAtMs: intent.clearanceExpiresAtMs,
           reasons: [params.modelDecision.reason ?? 'MODEL_HOLD'],
           stepLabel: params.stepLabel ?? 'ADVISORY_HOLD',
           provenanceLabel: params.provenanceLabel,
@@ -840,6 +924,8 @@ export class IntentLifecycleRunner {
           lastRevision: preservedRevision,
           incidentRevisions: nextIncidentRevisions,
           advisoryCleared: false,
+          clearanceEvidence: null,
+          clearanceExpiresAtMs: null,
           reasons,
           stepLabel: params.stepLabel ?? 'ADVISORY_HOLD',
           provenanceLabel: params.provenanceLabel,
@@ -857,10 +943,20 @@ export class IntentLifecycleRunner {
         };
       }
 
-      // Verified clearance: clear activeIncidentId and mark advisoryCleared = true
+      // Verified clearance: clear activeIncidentId and record clearanceEvidence + TTL
       // BEFORE checking quote freshness / fee / expiry.
       activeIncidentId = null;
       maxRevision = preservedRevision;
+      const clearanceTtlMs = params.clearanceTtlMs ?? this.clearanceTtlMs;
+      clearanceExpiresAtMs = nowMs + clearanceTtlMs;
+      clearanceEvidence = {
+        clearedIncidentIds: [...evalResult.clearedIncidentIds],
+        noticeIds: params.notices
+          .filter((n) => trustedSet.has(n.sourceId))
+          .map((n) => n.noticeId),
+        revisions: { ...nextIncidentRevisions },
+        clearedAtMs: nowMs,
+      };
     }
 
     const advisoryCleared = true;
@@ -882,6 +978,8 @@ export class IntentLifecycleRunner {
         lastRevision: maxRevision,
         incidentRevisions: nextIncidentRevisions,
         advisoryCleared,
+        clearanceEvidence,
+        clearanceExpiresAtMs,
         reasons: [reason],
         stepLabel: params.stepLabel ?? 'ROUTE_CHECK_BLOCKED',
         provenanceLabel: params.provenanceLabel,
@@ -911,6 +1009,8 @@ export class IntentLifecycleRunner {
         lastRevision: maxRevision,
         incidentRevisions: nextIncidentRevisions,
         advisoryCleared,
+        clearanceEvidence,
+        clearanceExpiresAtMs,
         reasons: ['STALE_QUOTE'],
         stepLabel: params.stepLabel ?? 'STALE_QUOTE_BLOCKED',
         provenanceLabel: params.provenanceLabel,
@@ -941,6 +1041,8 @@ export class IntentLifecycleRunner {
         lastRevision: maxRevision,
         incidentRevisions: nextIncidentRevisions,
         advisoryCleared,
+        clearanceEvidence,
+        clearanceExpiresAtMs,
         reasons: ['FEE_CEILING_EXCEEDED'],
         stepLabel: params.stepLabel ?? 'FEE_CEILING_BLOCKED',
         provenanceLabel: params.provenanceLabel,
@@ -1116,6 +1218,8 @@ export class IntentLifecycleRunner {
         reasons: [...evalReasonCodes, 'MOCK_SETTLEMENT_CONFIRMED'],
         incidentRevisions: nextIncidentRevisions,
         advisoryCleared: true,
+        clearanceEvidence,
+        clearanceExpiresAtMs,
         txHash: signedTx.txHash,
         nonce: signedTx.nonce,
         stepLabel: params.stepLabel ?? 'MOCK_EXECUTION_CONFIRMED',

@@ -663,4 +663,194 @@ describe('Persistent Hold & Resume Intent Lifecycle (offline)', () => {
     assert.deepEqual(mocks.getCounts(), { signCalls: 1, broadcastCalls: 1 });
     store.close();
   });
+
+  it('fresh quote with current saved clearance (nowMs < clearanceExpiresAtMs) proceeds with mocks', async () => {
+    const mocks = makeMocks();
+    const store = new IntentStore(dbPath);
+    const runner = new IntentLifecycleRunner(
+      store,
+      mocks.signer,
+      mocks.submitter,
+      { clearanceTtlMs: 300_000 }
+    );
+
+    runner.createIntent({
+      intentId: 'intent-clearance-ttl-valid',
+      expiryMs: EXPIRY_MS,
+      nowMs: BASE_NOW_MS,
+    });
+
+    // 1. Hold on partial V2
+    await runner.processAdvisoryUpdate('intent-clearance-ttl-valid', {
+      notices: [
+        {
+          noticeId: 'n-hold-ttl1',
+          incidentId: 'DEMO-INC-TTL1',
+          revision: 2,
+          publishedAtIso: new Date(BASE_NOW_MS - 60_000).toISOString(),
+          sourceId: 'demo-replay-saucerswap-feed',
+          provenance: 'adapted',
+          title: 'Partial update: V2-only clearance',
+          body: 'SaucerSwap V2 swaps restored; V1 swap routing on 0.0.19264 remains under investigation.',
+        },
+      ],
+      provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+      quote: {
+        expectedOutUnits: '5554399',
+        minOutUnits: '5498855',
+        quotedAtMs: BASE_NOW_MS,
+        estimatedFeeHbar: '0.30',
+      },
+      modelDecision: { recommendation: 'HOLD' },
+      nowMs: BASE_NOW_MS + 1000,
+    });
+
+    // 2. Clear with stale quote -> saves clearanceExpiresAtMs = BASE_NOW_MS + 2000 + 300_000
+    const clearedAt = BASE_NOW_MS + 2000;
+    const staleQuoteRes = await runner.processAdvisoryUpdate(
+      'intent-clearance-ttl-valid',
+      {
+        notices: [
+          {
+            noticeId: 'n-clear-ttl1',
+            incidentId: 'DEMO-INC-TTL1',
+            revision: 3,
+            publishedAtIso: new Date(BASE_NOW_MS - 10_000).toISOString(),
+            sourceId: 'demo-replay-saucerswap-feed',
+            provenance: 'adapted',
+            title: 'Resolved: SaucerSwap V1 Testnet swaps restored',
+            body: 'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+          },
+        ],
+        provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+        quote: {
+          expectedOutUnits: '5554399',
+          minOutUnits: '5498855',
+          quotedAtMs: BASE_NOW_MS - 120_000,
+          estimatedFeeHbar: '0.30',
+        },
+        modelDecision: { recommendation: 'EXECUTE' },
+        nowMs: clearedAt,
+      }
+    );
+    assert.equal(staleQuoteRes.status, 'HELD');
+    assert.equal(staleQuoteRes.intent.advisoryCleared, true);
+    assert.equal(staleQuoteRes.intent.clearanceExpiresAtMs, clearedAt + 300_000);
+    assert.deepEqual(mocks.getCounts(), { signCalls: 0, broadcastCalls: 0 });
+
+    // 3. Fresh quote within clearance TTL (nowMs < clearanceExpiresAtMs) -> CONFIRMED
+    const withinTtlMs = clearedAt + 60_000;
+    const okRes = await runner.processAdvisoryUpdate(
+      'intent-clearance-ttl-valid',
+      {
+        notices: [],
+        provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+        quote: {
+          expectedOutUnits: '5554399',
+          minOutUnits: '5498855',
+          quotedAtMs: withinTtlMs,
+          estimatedFeeHbar: '0.30',
+        },
+        modelDecision: { recommendation: 'EXECUTE' },
+        nowMs: withinTtlMs,
+      }
+    );
+    assert.equal(okRes.status, 'CONFIRMED');
+    assert.deepEqual(mocks.getCounts(), { signCalls: 1, broadcastCalls: 1 });
+    store.close();
+  });
+
+  it('fresh quote with expired clearance (nowMs >= clearanceExpiresAtMs) and no new evidence holds with CLEARANCE_EXPIRED and 0 sign/broadcast calls', async () => {
+    const mocks = makeMocks();
+    const store = new IntentStore(dbPath);
+    const runner = new IntentLifecycleRunner(
+      store,
+      mocks.signer,
+      mocks.submitter,
+      { clearanceTtlMs: 300_000 }
+    );
+
+    runner.createIntent({
+      intentId: 'intent-clearance-ttl-expired',
+      expiryMs: EXPIRY_MS,
+      nowMs: BASE_NOW_MS,
+    });
+
+    // 1. Hold on partial V2
+    await runner.processAdvisoryUpdate('intent-clearance-ttl-expired', {
+      notices: [
+        {
+          noticeId: 'n-hold-ttl2',
+          incidentId: 'DEMO-INC-TTL2',
+          revision: 2,
+          publishedAtIso: new Date(BASE_NOW_MS - 60_000).toISOString(),
+          sourceId: 'demo-replay-saucerswap-feed',
+          provenance: 'adapted',
+          title: 'Partial update: V2-only clearance',
+          body: 'SaucerSwap V2 swaps restored; V1 swap routing on 0.0.19264 remains under investigation.',
+        },
+      ],
+      provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+      quote: {
+        expectedOutUnits: '5554399',
+        minOutUnits: '5498855',
+        quotedAtMs: BASE_NOW_MS,
+        estimatedFeeHbar: '0.30',
+      },
+      modelDecision: { recommendation: 'HOLD' },
+      nowMs: BASE_NOW_MS + 1000,
+    });
+
+    // 2. Clear with stale quote
+    const clearedAt = BASE_NOW_MS + 2000;
+    await runner.processAdvisoryUpdate('intent-clearance-ttl-expired', {
+      notices: [
+        {
+          noticeId: 'n-clear-ttl2',
+          incidentId: 'DEMO-INC-TTL2',
+          revision: 3,
+          publishedAtIso: new Date(BASE_NOW_MS - 10_000).toISOString(),
+          sourceId: 'demo-replay-saucerswap-feed',
+          provenance: 'adapted',
+          title: 'Resolved: SaucerSwap V1 Testnet swaps restored',
+          body: 'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+        },
+      ],
+      provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+      quote: {
+        expectedOutUnits: '5554399',
+        minOutUnits: '5498855',
+        quotedAtMs: BASE_NOW_MS - 120_000,
+        estimatedFeeHbar: '0.30',
+      },
+      modelDecision: { recommendation: 'EXECUTE' },
+      nowMs: clearedAt,
+    });
+
+    // 3. Fresh quote AFTER clearanceExpiresAtMs -> must HOLD with CLEARANCE_EXPIRED and 0 sign/broadcast calls
+    const pastTtlMs = clearedAt + 300_000;
+    const expiredClearanceRes = await runner.processAdvisoryUpdate(
+      'intent-clearance-ttl-expired',
+      {
+        notices: [],
+        provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+        quote: {
+          expectedOutUnits: '5554399',
+          minOutUnits: '5498855',
+          quotedAtMs: pastTtlMs,
+          estimatedFeeHbar: '0.30',
+        },
+        modelDecision: { recommendation: 'EXECUTE' },
+        nowMs: pastTtlMs,
+      }
+    );
+    assert.equal(expiredClearanceRes.status, 'HELD');
+    assert.equal(expiredClearanceRes.intent.state, 'HELD');
+    assert.equal(expiredClearanceRes.intent.advisoryCleared, false);
+    assert.ok(
+      expiredClearanceRes.intent.policyReasons.includes('CLEARANCE_EXPIRED')
+    );
+    assert.deepEqual(mocks.getCounts(), { signCalls: 0, broadcastCalls: 0 });
+    store.close();
+  });
 });
