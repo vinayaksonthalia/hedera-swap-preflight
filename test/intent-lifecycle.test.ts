@@ -471,4 +471,196 @@ describe('Persistent Hold & Resume Intent Lifecycle (offline)', () => {
     assert.equal(run2BroadcastCalls, 0);
     store2.close();
   });
+
+  it('unrelated revision 99 does not advance held incident revision 2, allowing matching revision 3 to clear and execute once', async () => {
+    const mocks = makeMocks();
+    const store = new IntentStore(dbPath);
+    const runner = new IntentLifecycleRunner(store, mocks.signer, mocks.submitter);
+
+    runner.createIntent({
+      intentId: 'intent-per-incident-rev',
+      expiryMs: EXPIRY_MS,
+      nowMs: BASE_NOW_MS,
+    });
+
+    const quote = {
+      expectedOutUnits: '5554399',
+      minOutUnits: '5498855',
+      quotedAtMs: BASE_NOW_MS,
+      estimatedFeeHbar: '0.30',
+    };
+
+    // 1. Partial V2 hold on DEMO-INC-V1-001 rev 2
+    const holdRes = await runner.processAdvisoryUpdate('intent-per-incident-rev', {
+      notices: [
+        {
+          noticeId: 'n-inc-rev1',
+          incidentId: 'DEMO-INC-V1-001',
+          revision: 1,
+          publishedAtIso: new Date(BASE_NOW_MS - 120_000).toISOString(),
+          sourceId: 'demo-replay-saucerswap-feed',
+          provenance: 'adapted',
+          title: 'SaucerSwap V1 and V2 Testnet paused',
+          body: 'SaucerSwap V1 (0.0.19264) and V2 WHBAR -> SAUCE swaps on Hedera Testnet are paused.',
+        },
+        {
+          noticeId: 'n-inc-rev2',
+          incidentId: 'DEMO-INC-V1-001',
+          revision: 2,
+          publishedAtIso: new Date(BASE_NOW_MS - 60_000).toISOString(),
+          sourceId: 'demo-replay-saucerswap-feed',
+          provenance: 'adapted',
+          title: 'Partial update: V2-only clearance',
+          body: 'SaucerSwap V2 swaps restored; V1 swap routing on 0.0.19264 remains under investigation.',
+        },
+      ],
+      provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+      quote,
+      modelDecision: { recommendation: 'HOLD' },
+      nowMs: BASE_NOW_MS + 1000,
+    });
+    assert.equal(holdRes.status, 'HELD');
+    assert.equal(holdRes.intent.activeIncidentId, 'DEMO-INC-V1-001');
+    assert.equal(holdRes.intent.incidentRevisions['DEMO-INC-V1-001'], 2);
+
+    // 2. Unrelated notice UNRELATED-INC-999 rev 99 -> stays HELD, does NOT advance DEMO-INC-V1-001 revision
+    const unrelRes = await runner.processAdvisoryUpdate('intent-per-incident-rev', {
+      notices: [
+        {
+          noticeId: 'n-unrel-99',
+          incidentId: 'UNRELATED-INC-999',
+          revision: 99,
+          publishedAtIso: new Date(BASE_NOW_MS - 30_000).toISOString(),
+          sourceId: 'demo-replay-saucerswap-feed',
+          provenance: 'synthetic',
+          title: 'Resolved: SaucerSwap V2 Mainnet UI',
+          body: 'SaucerSwap V2 Mainnet analytics are operational.',
+        },
+      ],
+      provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+      quote,
+      modelDecision: { recommendation: 'EXECUTE' },
+      nowMs: BASE_NOW_MS + 2000,
+    });
+    assert.equal(unrelRes.status, 'HELD');
+    assert.equal(unrelRes.intent.activeIncidentId, 'DEMO-INC-V1-001');
+    assert.equal(unrelRes.intent.incidentRevisions['DEMO-INC-V1-001'], 2);
+    assert.deepEqual(mocks.getCounts(), { signCalls: 0, broadcastCalls: 0 });
+
+    // 3. Matching V1 clearance DEMO-INC-V1-001 rev 3 -> clears and executes once
+    const clearRes = await runner.processAdvisoryUpdate('intent-per-incident-rev', {
+      notices: [
+        {
+          noticeId: 'n-inc-rev3',
+          incidentId: 'DEMO-INC-V1-001',
+          revision: 3,
+          publishedAtIso: new Date(BASE_NOW_MS - 5_000).toISOString(),
+          sourceId: 'demo-replay-saucerswap-feed',
+          provenance: 'adapted',
+          title: 'Resolved: SaucerSwap V1 Testnet swaps restored',
+          body: 'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+        },
+      ],
+      provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+      quote: { ...quote, quotedAtMs: BASE_NOW_MS + 3000 },
+      modelDecision: { recommendation: 'EXECUTE' },
+      nowMs: BASE_NOW_MS + 3000,
+    });
+    assert.equal(clearRes.status, 'CONFIRMED');
+    assert.deepEqual(mocks.getCounts(), { signCalls: 1, broadcastCalls: 1 });
+    store.close();
+  });
+
+  it('matching clearance with stale quote holds with 0 sign calls, then later fresh quote executes once', async () => {
+    const mocks = makeMocks();
+    const store = new IntentStore(dbPath);
+    const runner = new IntentLifecycleRunner(store, mocks.signer, mocks.submitter);
+
+    runner.createIntent({
+      intentId: 'intent-stale-then-fresh-quote',
+      expiryMs: EXPIRY_MS,
+      nowMs: BASE_NOW_MS,
+    });
+
+    // 1. Partial V2 hold
+    const holdRes = await runner.processAdvisoryUpdate(
+      'intent-stale-then-fresh-quote',
+      {
+        notices: [
+          {
+            noticeId: 'n-hold-q',
+            incidentId: 'DEMO-INC-Q',
+            revision: 2,
+            publishedAtIso: new Date(BASE_NOW_MS - 60_000).toISOString(),
+            sourceId: 'demo-replay-saucerswap-feed',
+            provenance: 'adapted',
+            title: 'Partial update: V2-only clearance',
+            body: 'SaucerSwap V2 swaps restored; V1 swap routing on 0.0.19264 remains under investigation.',
+          },
+        ],
+        provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+        quote: {
+          expectedOutUnits: '5554399',
+          minOutUnits: '5498855',
+          quotedAtMs: BASE_NOW_MS,
+          estimatedFeeHbar: '0.30',
+        },
+        modelDecision: { recommendation: 'HOLD' },
+        nowMs: BASE_NOW_MS + 1000,
+      }
+    );
+    assert.equal(holdRes.status, 'HELD');
+
+    // 2. Matching V1 clearance, but quote is stale (quoted 120s ago, maxQuoteAgeMs = 30s)
+    const staleQuoteRes = await runner.processAdvisoryUpdate(
+      'intent-stale-then-fresh-quote',
+      {
+        notices: [
+          {
+            noticeId: 'n-clear-q',
+            incidentId: 'DEMO-INC-Q',
+            revision: 3,
+            publishedAtIso: new Date(BASE_NOW_MS - 10_000).toISOString(),
+            sourceId: 'demo-replay-saucerswap-feed',
+            provenance: 'adapted',
+            title: 'Resolved: SaucerSwap V1 Testnet swaps restored',
+            body: 'SaucerSwap V1 Router (0.0.19264) WHBAR -> SAUCE swaps on Hedera Testnet are fully operational and resumed.',
+          },
+        ],
+        provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+        quote: {
+          expectedOutUnits: '5554399',
+          minOutUnits: '5498855',
+          quotedAtMs: BASE_NOW_MS - 120_000,
+          estimatedFeeHbar: '0.30',
+        },
+        modelDecision: { recommendation: 'EXECUTE' },
+        nowMs: BASE_NOW_MS + 2000,
+      }
+    );
+    assert.equal(staleQuoteRes.status, 'HELD');
+    assert.equal(staleQuoteRes.intent.advisoryCleared, true);
+    assert.equal(staleQuoteRes.intent.activeIncidentId, null);
+    assert.deepEqual(mocks.getCounts(), { signCalls: 0, broadcastCalls: 0 });
+
+    // 3. Later call with a fresh quote (and empty notices: []) -> executes once!
+    const freshQuoteRes = await runner.processAdvisoryUpdate(
+      'intent-stale-then-fresh-quote',
+      {
+        notices: [],
+        provenanceLabel: 'DEMO_ADAPTED_REPLAY',
+        quote: {
+          expectedOutUnits: '5554399',
+          minOutUnits: '5498855',
+          quotedAtMs: BASE_NOW_MS + 5000,
+          estimatedFeeHbar: '0.30',
+        },
+        modelDecision: { recommendation: 'EXECUTE' },
+        nowMs: BASE_NOW_MS + 5000,
+      }
+    );
+    assert.equal(freshQuoteRes.status, 'CONFIRMED');
+    assert.deepEqual(mocks.getCounts(), { signCalls: 1, broadcastCalls: 1 });
+    store.close();
+  });
 });

@@ -35,6 +35,8 @@ export interface IntentRecord {
   executionState: IntentExecutionState;
   activeIncidentId: string | null;
   lastRevision: number | null;
+  incidentRevisions: Record<string, number>;
+  advisoryCleared: boolean;
   policyReasons: string[];
   txHash: string | null;
   nonce: number | null;
@@ -66,6 +68,8 @@ interface RawIntentRow {
   execution_state: IntentExecutionState;
   active_incident_id: string | null;
   last_revision: number | null;
+  incident_revisions_json: string;
+  advisory_cleared: number;
   policy_reasons_json: string;
   tx_hash: string | null;
   nonce: number | null;
@@ -98,6 +102,10 @@ function mapIntentRow(row: RawIntentRow): IntentRecord {
     executionState: row.execution_state,
     activeIncidentId: row.active_incident_id,
     lastRevision: row.last_revision,
+    incidentRevisions: JSON.parse(
+      row.incident_revisions_json || '{}'
+    ) as Record<string, number>,
+    advisoryCleared: row.advisory_cleared === 1,
     policyReasons: JSON.parse(row.policy_reasons_json) as string[],
     txHash: row.tx_hash,
     nonce: row.nonce,
@@ -158,6 +166,8 @@ export class IntentStore {
         )),
         active_incident_id TEXT,
         last_revision INTEGER,
+        incident_revisions_json TEXT NOT NULL DEFAULT '{}',
+        advisory_cleared INTEGER NOT NULL DEFAULT 0,
         policy_reasons_json TEXT NOT NULL,
         tx_hash TEXT,
         nonce INTEGER,
@@ -188,9 +198,20 @@ export class IntentStore {
     const cols = this.db
       .prepare('PRAGMA table_info(intents)')
       .all() as unknown as Array<{ name: string }>;
-    if (!cols.some((c) => c.name === 'execution_state')) {
+    const colNames = new Set(cols.map((c) => c.name));
+    if (!colNames.has('execution_state')) {
       this.db.exec(
         "ALTER TABLE intents ADD COLUMN execution_state TEXT NOT NULL DEFAULT 'IDLE';"
+      );
+    }
+    if (!colNames.has('incident_revisions_json')) {
+      this.db.exec(
+        "ALTER TABLE intents ADD COLUMN incident_revisions_json TEXT NOT NULL DEFAULT '{}';"
+      );
+    }
+    if (!colNames.has('advisory_cleared')) {
+      this.db.exec(
+        'ALTER TABLE intents ADD COLUMN advisory_cleared INTEGER NOT NULL DEFAULT 0;'
       );
     }
   }
@@ -238,9 +259,10 @@ export class IntentStore {
         .prepare(
           `INSERT INTO intents (
             intent_id, route_json, amount_hbar, recipient, fee_limit_hbar, expiry_ms,
-            state, execution_state, active_incident_id, last_revision, policy_reasons_json,
+            state, execution_state, active_incident_id, last_revision,
+            incident_revisions_json, advisory_cleared, policy_reasons_json,
             tx_hash, nonce, created_at_ms, updated_at_ms
-          ) VALUES (?, ?, ?, ?, ?, ?, 'CREATED', 'IDLE', NULL, NULL, '[]', NULL, NULL, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, 'CREATED', 'IDLE', NULL, NULL, '{}', 0, '[]', NULL, NULL, ?, ?)`
         )
         .run(
           params.intentId,
@@ -289,6 +311,8 @@ export class IntentStore {
     executionState?: IntentExecutionState;
     activeIncidentId: string | null;
     lastRevision: number | null;
+    incidentRevisions?: Record<string, number>;
+    advisoryCleared?: boolean;
     reasons: string[];
     txHash?: string | null;
     nonce?: number | null;
@@ -315,11 +339,22 @@ export class IntentStore {
         params.executionState !== undefined
           ? params.executionState
           : existing.execution_state;
+      const nextIncidentRevisions =
+        params.incidentRevisions !== undefined
+          ? JSON.stringify(params.incidentRevisions)
+          : existing.incident_revisions_json;
+      const nextAdvisoryCleared =
+        params.advisoryCleared !== undefined
+          ? params.advisoryCleared
+            ? 1
+            : 0
+          : existing.advisory_cleared;
 
       this.db
         .prepare(
           `UPDATE intents
            SET state = ?, execution_state = ?, active_incident_id = ?, last_revision = ?,
+               incident_revisions_json = ?, advisory_cleared = ?,
                policy_reasons_json = ?, tx_hash = ?, nonce = ?, updated_at_ms = ?
            WHERE intent_id = ?`
         )
@@ -328,6 +363,8 @@ export class IntentStore {
           nextExecState,
           params.activeIncidentId,
           params.lastRevision,
+          nextIncidentRevisions,
+          nextAdvisoryCleared,
           JSON.stringify(params.reasons),
           nextTxHash,
           nextNonce,
@@ -657,118 +694,176 @@ export class IntentLifecycleRunner {
       };
     }
 
-    // Persisted hold preservation: empty update on HELD intent keeps HELD & activeIncidentId.
-    if (
-      params.notices.length === 0 &&
-      (intent.state === 'HELD' || intent.activeIncidentId !== null)
-    ) {
-      const updated = this.store.transitionAndAppendTimeline({
-        intentId,
-        state: 'HELD',
-        activeIncidentId: intent.activeIncidentId,
-        lastRevision: intent.lastRevision,
-        reasons: ['PERSISTED_HOLD_EMPTY_UPDATE'],
-        stepLabel: params.stepLabel ?? 'PERSISTED_HOLD_PRESERVED',
-        provenanceLabel: params.provenanceLabel,
-        settlementMode: 'MOCK_SETTLEMENT',
-        signingCalls: 0,
-        broadcastCalls: 0,
-        nowMs,
-      });
-      return {
-        status: 'HELD',
-        intent: updated,
-        signingCalls: 0,
-        broadcastCalls: 0,
-        timeline: this.store.getTimeline(intentId),
-      };
-    }
+    let activeIncidentId: string | null = intent.activeIncidentId;
+    let maxRevision: number | null = intent.lastRevision;
+    let nextIncidentRevisions: Record<string, number> = {
+      ...intent.incidentRevisions,
+    };
+    let evalReasonCodes: string[] = [];
 
-    const trustedSources = params.trustedSources ?? this.trustedSources;
-    const evalResult = evaluateAdvisoryState({
-      occurrenceKey: intent.intentId,
-      evaluatedAtIso: new Date(nowMs).toISOString(),
-      expiresAtIso: new Date(intent.expiryMs).toISOString(),
-      staleAfterSeconds: params.staleAfterSeconds ?? this.staleAfterSeconds,
-      route: intent.route,
-      trustedSources,
-      notices: params.notices,
-    });
-
-    const trustedSet = new Set(trustedSources);
-    const incomingActiveIncidentId =
-      evalResult.activeIncidentIds[0] ??
-      evalResult.unresolvedIncidentIds[0] ??
-      null;
-    const maxIncomingTrustedRev = params.notices
-      .filter((n) => trustedSet.has(n.sourceId))
-      .reduce<number | null>(
-        (acc, n) => (acc === null || n.revision > acc ? n.revision : acc),
-        null
-      );
-
-    // If an active incident was persisted on this held intent, it can ONLY clear
-    // via a trusted, newer (revision > intent.lastRevision) notice that explicitly clears it.
-    let persistedHoldBlockedReason: string | null = null;
-    if (intent.activeIncidentId !== null) {
-      const hasNewerTrustedClearance =
-        params.notices.some(
-          (n) =>
-            trustedSet.has(n.sourceId) &&
-            n.incidentId === intent.activeIncidentId &&
-            (intent.lastRevision === null || n.revision > intent.lastRevision)
-        ) && evalResult.clearedIncidentIds.includes(intent.activeIncidentId);
-
-      if (!hasNewerTrustedClearance) {
-        persistedHoldBlockedReason = 'PERSISTED_HOLD_NOT_CLEARED_BY_NEWER_TRUSTED_REVISION';
+    if (params.notices.length === 0) {
+      // Empty update on an unresolved held intent keeps HELD & activeIncidentId.
+      // Empty update on an already-cleared intent (activeIncidentId === null && advisoryCleared)
+      // proceeds directly to execution-readiness checks (fresh quote, fee, expiry).
+      if (
+        intent.activeIncidentId !== null ||
+        (!intent.advisoryCleared && intent.state === 'HELD')
+      ) {
+        const updated = this.store.transitionAndAppendTimeline({
+          intentId,
+          state: 'HELD',
+          activeIncidentId: intent.activeIncidentId,
+          lastRevision: intent.lastRevision,
+          incidentRevisions: nextIncidentRevisions,
+          advisoryCleared: false,
+          reasons: ['PERSISTED_HOLD_EMPTY_UPDATE'],
+          stepLabel: params.stepLabel ?? 'PERSISTED_HOLD_PRESERVED',
+          provenanceLabel: params.provenanceLabel,
+          settlementMode: 'MOCK_SETTLEMENT',
+          signingCalls: 0,
+          broadcastCalls: 0,
+          nowMs,
+        });
+        return {
+          status: 'HELD',
+          intent: updated,
+          signingCalls: 0,
+          broadcastCalls: 0,
+          timeline: this.store.getTimeline(intentId),
+        };
       }
-    }
-
-    const preservedIncidentId =
-      incomingActiveIncidentId ?? intent.activeIncidentId;
-    const preservedRevision =
-      maxIncomingTrustedRev !== null &&
-      (intent.lastRevision === null || maxIncomingTrustedRev > intent.lastRevision)
-        ? maxIncomingTrustedRev
-        : intent.lastRevision;
-
-    if (
-      evalResult.privateOutcome === 'HOLD' ||
-      evalResult.privateOutcome === 'REVIEW' ||
-      params.modelDecision.recommendation === 'HOLD' ||
-      persistedHoldBlockedReason !== null
-    ) {
-      const reasons = [...evalResult.reasonCodes];
       if (params.modelDecision.recommendation === 'HOLD') {
-        reasons.push(params.modelDecision.reason ?? 'MODEL_HOLD');
+        const updated = this.store.transitionAndAppendTimeline({
+          intentId,
+          state: 'HELD',
+          activeIncidentId: null,
+          lastRevision: intent.lastRevision,
+          incidentRevisions: nextIncidentRevisions,
+          advisoryCleared: intent.advisoryCleared,
+          reasons: [params.modelDecision.reason ?? 'MODEL_HOLD'],
+          stepLabel: params.stepLabel ?? 'ADVISORY_HOLD',
+          provenanceLabel: params.provenanceLabel,
+          settlementMode: 'MOCK_SETTLEMENT',
+          signingCalls: 0,
+          broadcastCalls: 0,
+          nowMs,
+        });
+        return {
+          status: 'HELD',
+          intent: updated,
+          signingCalls: 0,
+          broadcastCalls: 0,
+          timeline: this.store.getTimeline(intentId),
+        };
       }
-      if (persistedHoldBlockedReason) {
-        reasons.push(persistedHoldBlockedReason);
-      }
-      const updated = this.store.transitionAndAppendTimeline({
-        intentId,
-        state: 'HELD',
-        activeIncidentId: preservedIncidentId,
-        lastRevision: preservedRevision,
-        reasons,
-        stepLabel: params.stepLabel ?? 'ADVISORY_HOLD',
-        provenanceLabel: params.provenanceLabel,
-        settlementMode: 'MOCK_SETTLEMENT',
-        signingCalls: 0,
-        broadcastCalls: 0,
-        nowMs,
+    } else {
+      const trustedSources = params.trustedSources ?? this.trustedSources;
+      const evalResult = evaluateAdvisoryState({
+        occurrenceKey: intent.intentId,
+        evaluatedAtIso: new Date(nowMs).toISOString(),
+        expiresAtIso: new Date(intent.expiryMs).toISOString(),
+        staleAfterSeconds: params.staleAfterSeconds ?? this.staleAfterSeconds,
+        route: intent.route,
+        trustedSources,
+        notices: params.notices,
       });
-      return {
-        status: 'HELD',
-        intent: updated,
-        signingCalls: 0,
-        broadcastCalls: 0,
-        timeline: this.store.getTimeline(intentId),
-      };
+
+      evalReasonCodes = evalResult.reasonCodes;
+      const trustedSet = new Set(trustedSources);
+      for (const notice of params.notices) {
+        if (trustedSet.has(notice.sourceId)) {
+          const prev = nextIncidentRevisions[notice.incidentId] ?? 0;
+          if (notice.revision > prev) {
+            nextIncidentRevisions[notice.incidentId] = notice.revision;
+          }
+        }
+      }
+
+      const incomingActiveIncidentId =
+        evalResult.activeIncidentIds[0] ??
+        evalResult.unresolvedIncidentIds[0] ??
+        null;
+      const maxIncomingTrustedRev = params.notices
+        .filter((n) => trustedSet.has(n.sourceId))
+        .reduce<number | null>(
+          (acc, n) => (acc === null || n.revision > acc ? n.revision : acc),
+          null
+        );
+
+      // If an active incident was persisted on this held intent, it can ONLY clear
+      // via a trusted, newer (revision > incidentRevisions[activeIncidentId]) notice
+      // that explicitly clears that specific activeIncidentId.
+      let persistedHoldBlockedReason: string | null = null;
+      if (intent.activeIncidentId !== null) {
+        const prevActiveRev =
+          intent.incidentRevisions[intent.activeIncidentId] ?? 0;
+        const hasNewerTrustedClearance =
+          params.notices.some(
+            (n) =>
+              trustedSet.has(n.sourceId) &&
+              n.incidentId === intent.activeIncidentId &&
+              n.revision > prevActiveRev
+          ) && evalResult.clearedIncidentIds.includes(intent.activeIncidentId);
+
+        if (!hasNewerTrustedClearance) {
+          persistedHoldBlockedReason =
+            'PERSISTED_HOLD_NOT_CLEARED_BY_NEWER_TRUSTED_REVISION';
+        }
+      }
+
+      const preservedIncidentId =
+        incomingActiveIncidentId ?? intent.activeIncidentId;
+      const preservedRevision =
+        maxIncomingTrustedRev !== null &&
+        (intent.lastRevision === null ||
+          maxIncomingTrustedRev > intent.lastRevision)
+          ? maxIncomingTrustedRev
+          : intent.lastRevision;
+
+      if (
+        evalResult.privateOutcome === 'HOLD' ||
+        evalResult.privateOutcome === 'REVIEW' ||
+        params.modelDecision.recommendation === 'HOLD' ||
+        persistedHoldBlockedReason !== null
+      ) {
+        const reasons = [...evalResult.reasonCodes];
+        if (params.modelDecision.recommendation === 'HOLD') {
+          reasons.push(params.modelDecision.reason ?? 'MODEL_HOLD');
+        }
+        if (persistedHoldBlockedReason) {
+          reasons.push(persistedHoldBlockedReason);
+        }
+        const updated = this.store.transitionAndAppendTimeline({
+          intentId,
+          state: 'HELD',
+          activeIncidentId: preservedIncidentId,
+          lastRevision: preservedRevision,
+          incidentRevisions: nextIncidentRevisions,
+          advisoryCleared: false,
+          reasons,
+          stepLabel: params.stepLabel ?? 'ADVISORY_HOLD',
+          provenanceLabel: params.provenanceLabel,
+          settlementMode: 'MOCK_SETTLEMENT',
+          signingCalls: 0,
+          broadcastCalls: 0,
+          nowMs,
+        });
+        return {
+          status: 'HELD',
+          intent: updated,
+          signingCalls: 0,
+          broadcastCalls: 0,
+          timeline: this.store.getTimeline(intentId),
+        };
+      }
+
+      // Verified clearance: clear activeIncidentId and mark advisoryCleared = true
+      // BEFORE checking quote freshness / fee / expiry.
+      activeIncidentId = null;
+      maxRevision = preservedRevision;
     }
 
-    const activeIncidentId = preservedIncidentId;
-    const maxRevision = preservedRevision;
+    const advisoryCleared = true;
 
     // Verify route, fresh quote, and fee ceiling before signing.
     try {
@@ -785,6 +880,8 @@ export class IntentLifecycleRunner {
         state: 'HELD',
         activeIncidentId,
         lastRevision: maxRevision,
+        incidentRevisions: nextIncidentRevisions,
+        advisoryCleared,
         reasons: [reason],
         stepLabel: params.stepLabel ?? 'ROUTE_CHECK_BLOCKED',
         provenanceLabel: params.provenanceLabel,
@@ -812,6 +909,8 @@ export class IntentLifecycleRunner {
         state: 'HELD',
         activeIncidentId,
         lastRevision: maxRevision,
+        incidentRevisions: nextIncidentRevisions,
+        advisoryCleared,
         reasons: ['STALE_QUOTE'],
         stepLabel: params.stepLabel ?? 'STALE_QUOTE_BLOCKED',
         provenanceLabel: params.provenanceLabel,
@@ -840,6 +939,8 @@ export class IntentLifecycleRunner {
         state: 'HELD',
         activeIncidentId,
         lastRevision: maxRevision,
+        incidentRevisions: nextIncidentRevisions,
+        advisoryCleared,
         reasons: ['FEE_CEILING_EXCEEDED'],
         stepLabel: params.stepLabel ?? 'FEE_CEILING_BLOCKED',
         provenanceLabel: params.provenanceLabel,
@@ -1012,7 +1113,9 @@ export class IntentLifecycleRunner {
         executionState: 'CONFIRMED',
         activeIncidentId: null,
         lastRevision: maxRevision,
-        reasons: [...evalResult.reasonCodes, 'MOCK_SETTLEMENT_CONFIRMED'],
+        reasons: [...evalReasonCodes, 'MOCK_SETTLEMENT_CONFIRMED'],
+        incidentRevisions: nextIncidentRevisions,
+        advisoryCleared: true,
         txHash: signedTx.txHash,
         nonce: signedTx.nonce,
         stepLabel: params.stepLabel ?? 'MOCK_EXECUTION_CONFIRMED',
